@@ -66,6 +66,16 @@ static struct linenum_info pool[LINENUM_POOL]; /* The pool itself */
 static struct linenum_info *spare;      /* We always keep one spare entry */
 public lbool scanning_eof = FALSE;
 
+/*
+ * The end of the file and its line number, which -M's prompt asks for
+ * every time.  add_lnum won't cache the end of a last line that doesn't
+ * end with a newline (if the file grew, it would be the middle of that
+ * line), so it's kept here, and used only while the file is still
+ * eof_pos long.
+ */
+static POSITION eof_pos = NULL_POSITION;
+static LINENUM eof_linenum;
+
 extern int linenums;
 extern int sigs;
 extern int sc_height;
@@ -99,6 +109,8 @@ public void clr_linenum(void)
 	anchor.gap = 0;
 	anchor.pos = (POSITION)0;
 	anchor.line = 1;
+
+	eof_pos = NULL_POSITION;
 }
 
 /*
@@ -275,6 +287,119 @@ static void abort_delayed_msg(struct delayed_msg *dmsg)
 }
 
 /*
+ * Besides once per line, advance the delayed message every this many
+ * bytes, so that it appears (and an interrupt turns off line numbers)
+ * even while scanning within a single very long line.
+ */
+#define SCAN_TICK       4096
+
+#if MSDOS_COMPILER==WIN32C
+/*
+ * We don't have a timer signal on Windows, so scan_eof sets this deadline
+ * (in GetTickCount64 terms) for --time-file-size, and scan_tick raises
+ * S_TIMER once it has passed; 0 for none.  This is not as good as using
+ * a signal because it doesn't interrupt a blocked read.
+ * {{ Could probably do this with SetTimer and CancelSynchronousIo. }}
+ */
+static ULONGLONG scan_deadline = 0;
+#endif
+
+/*
+ * Advance a scan's delayed message, and on Windows stop the scan
+ * (as the timer signal does elsewhere) once scan_deadline has passed.
+ */
+static void scan_tick(struct delayed_msg *dmsg)
+{
+	delayed_msg(dmsg);
+#if MSDOS_COMPILER==WIN32C
+	if (scan_deadline != 0 && GetTickCount64() > scan_deadline)
+	{
+		sigs |= S_TIMER;
+	}
+#endif
+}
+
+/*
+ * Note a line start found by forw_line_starts.
+ *   pos:     the line start.
+ *   n:       how many line starts were found before this one.
+ *   p_first: as for forw_line_starts.
+ *   p_last:  as for forw_line_starts.
+ */
+static void note_line_start(POSITION pos, LINENUM n, POSITION *p_first, POSITION *p_last)
+{
+	if (n == 0 && p_first != NULL)
+	{
+		*p_first = pos;
+	}
+	if (p_last != NULL)
+	{
+		*p_last = pos;
+	}
+}
+
+/*
+ * Scan forward for line starts, without storing the text.
+ * A line starts after each newline, and at the end of the file
+ * if the last line doesn't end with a newline.
+ *   spos:    where to start reading; it's treated as a line start,
+ *            so it's never counted as one.
+ *   epos:    stop before reading the byte at epos;
+ *            NULL_POSITION to read to the end of the file.
+ *   maxn:    stop after finding this many line starts; 0 for no limit.
+ *   dmsg:    delayed message to advance as we go, or NULL.
+ *   p_first: if not NULL, set to the first line start found, if any.
+ *   p_last:  if not NULL, set to the last line start found, if any.
+ * Returns the number of line starts found in (spos, epos],
+ * or -1 if interrupted (or stopped by the timer which scan_eof sets
+ * for --time-file-size), or if the file ends (or can't be read) before epos.
+ */
+static LINENUM forw_line_starts(POSITION spos, POSITION epos, LINENUM maxn, struct delayed_msg *dmsg, POSITION *p_first, POSITION *p_last)
+{
+	POSITION len = ch_length();
+	POSITION cpos;
+	LINENUM n = 0;
+	int c;
+	int prev_c = '\n';
+
+	if (ch_seek(spos))
+	{
+		return (-1);
+	}
+	for (cpos = spos;  epos == NULL_POSITION || cpos < epos;  cpos++)
+	{
+		c = ch_forw_get();
+		if (c == EOI || ABORT_SIGS() || (sigs & S_TIMER))
+		{
+			break;
+		}
+		if (dmsg != NULL && (c == '\n' || (cpos + 1) % SCAN_TICK == 0))
+		{
+			scan_tick(dmsg);
+		}
+		if (c == '\n')
+		{
+			note_line_start(cpos + 1, n++, p_first, p_last);
+			if (n == maxn)
+			{
+				return (n);
+			}
+		}
+		prev_c = c;
+	}
+	if (ABORT_SIGS() || (sigs & S_TIMER) || (epos != NULL_POSITION && cpos < epos))
+	{
+		return (-1);
+	}
+	if (prev_c != '\n' && (epos == NULL_POSITION || epos == len))
+	{
+		/* We're at the end of the file, which ends the last line. */
+		note_line_start(cpos, n++, p_first, p_last);
+	}
+	return (n);
+}
+
+/*
  * Find the line number associated with a given position.
  * Return 0 if we can't figure it out.
  */
@@ -282,7 +407,10 @@ public LINENUM find_linenum(POSITION pos)
 {
 	struct linenum_info *p;
 	LINENUM linenum;
-	POSITION cpos;
+	LINENUM n;
+	POSITION first = NULL_POSITION;
+	POSITION last = NULL_POSITION;
+	lbool forw;
 	struct delayed_msg dmsg;
 
 	if (!linenums)
@@ -300,6 +428,10 @@ public LINENUM find_linenum(POSITION pos)
 		 * Beginning of file is always line number 1.
 		 */
 		return (1);
+	if (pos == eof_pos && pos == ch_length())
+	{
+		return (eof_linenum);
+	}
 
 	/*
 	 * Find the entry nearest to the position we want.
@@ -309,80 +441,109 @@ public LINENUM find_linenum(POSITION pos)
 	if (p->pos == pos)
 		/* Found it exactly. */
 		return (p->line);
+	if (p != &anchor && p->prev->line + 1 == p->line)
+	{
+		/*
+		 * The entries on either side are consecutive lines,
+		 * so pos is within the earlier one.  This saves rescanning
+		 * a very long line for every position within it.
+		 */
+		return (p->prev->line);
+	}
 
 	/*
 	 * This is the (possibly) time-consuming part.
-	 * We start at the line we just found and start
-	 * reading the file forward or backward till we
-	 * get to the place we want.
-	 *
-	 * First decide whether we should go forward from the 
-	 * previous one or backwards from the next one.
-	 * The decision is based on which way involves 
-	 * traversing fewer bytes in the file.
+	 * We count the line starts between the position we want
+	 * and the nearer of the entries on either side of it.
+	 * We read only the bytes in between, which matters when
+	 * the position is within a very long line.
+	 * Counting back from the next entry, we don't read the byte
+	 * just before it: that entry is a line start in any case
+	 * (even an EOF which doesn't follow a newline).
 	 */
 	start_delayed_msg(&dmsg, DM_LINENUM, LM(Calculating_line_numbers));
-	if (p == &anchor || pos - p->prev->pos < p->pos - pos)
+	forw = (p == &anchor || pos - p->prev->pos < p->pos - pos);
+	if (forw)
 	{
-		/*
-		 * Go forward.
-		 */
-		p = p->prev;
-		if (ch_seek(p->pos))
-			return (0);
-		for (linenum = p->line, cpos = p->pos;  cpos < pos;  linenum++)
-		{
-			/*
-			 * Allow a signal to abort this loop.
-			 */
-			cpos = forw_raw_line(cpos, NULL, NULL);
-			if (ABORT_SIGS())
-			{
-				abort_delayed_msg(&dmsg);
-				return (0);
-			}
-			if (cpos == NULL_POSITION)
-				return (0);
-			delayed_msg(&dmsg);
-		}
-		/*
-		 * We might as well cache it.
-		 */
-		add_lnum(linenum, cpos);
-		/*
-		 * If the given position is not at the start of a line,
-		 * make sure we return the correct line number.
-		 */
-		if (cpos > pos)
-			linenum--;
+		n = forw_line_starts(p->prev->pos, pos, 0, &dmsg, NULL, &last);
 	} else
 	{
-		/*
-		 * Go backward.
-		 */
-		if (ch_seek(p->pos))
-			return (0);
-		for (linenum = p->line, cpos = p->pos;  cpos > pos;  linenum--)
+		n = forw_line_starts(pos, p->pos - 1, 0, &dmsg, &first, NULL);
+	}
+	if (ABORT_SIGS())
+	{
+		abort_delayed_msg(&dmsg);
+		return (0);
+	}
+	if (n < 0)
+	{
+		return (0);
+	}
+
+	/*
+	 * We might as well cache the line start nearest to pos.
+	 */
+	if (forw)
+	{
+		/* The last line start found is the start of pos's line. */
+		linenum = p->prev->line + n;
+		if (n > 0)
 		{
-			/*
-			 * Allow a signal to abort this loop.
-			 */
-			cpos = back_raw_line(cpos, NULL, NULL);
-			if (ABORT_SIGS())
-			{
-				abort_delayed_msg(&dmsg);
-				return (0);
-			}
-			if (cpos == NULL_POSITION)
-				return (0);
-			delayed_msg(&dmsg);
+			add_lnum(linenum, last);
 		}
-		/*
-		 * We might as well cache it.
-		 */
-		add_lnum(linenum, cpos);
+	} else
+	{
+		/* The first line start found is the start of the next line. */
+		linenum = p->line - n - 1;
+		if (n > 0)
+		{
+			add_lnum(linenum + 1, first);
+		}
+	}
+	if (pos == ch_length())
+	{
+		eof_pos = pos;
+		eof_linenum = linenum;
 	}
 	return (linenum);
+}
+
+/*
+ * Scan back to the n-th line start before a given one,
+ * without storing the text.
+ *   epos: a line start.
+ *   n:    how many line starts to go back; at least 1.
+ *   dmsg: delayed message to advance as we go.
+ * Returns that line start, or NULL_POSITION if interrupted,
+ * or if we reach the start of the file (or data we can't read) first.
+ */
+static POSITION back_line_start(POSITION epos, LINENUM n, struct delayed_msg *dmsg)
+{
+	POSITION cpos;
+	int c;
+
+	/* Skip the newline which ends the previous line. */
+	if (ch_seek(epos) || ch_back_get() == EOI)
+	{
+		return (NULL_POSITION);
+	}
+	for (;;)
+	{
+		c = ch_back_get();
+		if (c == EOI || ABORT_SIGS())
+		{
+			return (NULL_POSITION);
+		}
+		cpos = ch_tell();
+		if (c == '\n' && --n == 0)
+		{
+			return (cpos + 1);
+		}
+		if (cpos % SCAN_TICK == 0)
+		{
+			delayed_msg(dmsg);
+		}
+	}
 }
 
 /*
@@ -393,7 +554,7 @@ public POSITION find_pos(LINENUM linenum)
 {
 	struct linenum_info *p;
 	POSITION cpos;
-	LINENUM clinenum;
+	LINENUM n;
 	struct delayed_msg dmsg;
 
 	if (linenum <= 1)
@@ -418,50 +579,31 @@ public POSITION find_pos(LINENUM linenum)
 		 * Go forward.
 		 */
 		p = p->prev;
-		if (ch_seek(p->pos))
-			return (NULL_POSITION);
-		for (clinenum = p->line, cpos = p->pos;  clinenum < linenum;  clinenum++)
+		n = forw_line_starts(p->pos, NULL_POSITION, linenum - p->line, &dmsg, NULL, &cpos);
+		if (n != linenum - p->line)
 		{
-			/*
-			 * Allow a signal to abort this loop.
-			 */
-			cpos = forw_raw_line(cpos, NULL, NULL);
-			if (ABORT_SIGS())
-			{
-				abort_delayed_msg(&dmsg);
-				return (NULL_POSITION);
-			}
-			if (cpos == NULL_POSITION)
-				return (NULL_POSITION);
-			delayed_msg(&dmsg);
+			cpos = NULL_POSITION;
 		}
 	} else
 	{
 		/*
 		 * Go backward.
 		 */
-		if (ch_seek(p->pos))
-			return (NULL_POSITION);
-		for (clinenum = p->line, cpos = p->pos;  clinenum > linenum;  clinenum--)
-		{
-			/*
-			 * Allow a signal to abort this loop.
-			 */
-			cpos = back_raw_line(cpos, NULL, NULL);
-			if (ABORT_SIGS())
-			{
-				abort_delayed_msg(&dmsg);
-				return (NULL_POSITION);
-			}
-			if (cpos == NULL_POSITION)
-				return (NULL_POSITION);
-			delayed_msg(&dmsg);
-		}
+		cpos = back_line_start(p->pos, p->line - linenum, &dmsg);
+	}
+	if (ABORT_SIGS())
+	{
+		abort_delayed_msg(&dmsg);
+		return (NULL_POSITION);
+	}
+	if (cpos == NULL_POSITION)
+	{
+		return (NULL_POSITION);
 	}
 	/*
 	 * We might as well cache it.
 	 */
-	add_lnum(clinenum, cpos);
+	add_lnum(linenum, cpos);
 	return (cpos);
 }
 
@@ -494,17 +636,9 @@ public LINENUM currline(int where)
 public void scan_eof(void)
 {
 	POSITION pos = ch_zero();
-	LINENUM linenum = 0;
+	LINENUM linenum = 1;
+	LINENUM n;
 	struct delayed_msg dmsg;
-#if MSDOS_COMPILER==WIN32C
-  /*
-   * We don't have a timer signal on Windows, so we just check the elapsed
-   * time in the loop. This is not as good as using a signal because it
-   * doesn't interrupt a blocked read.
-   * {{ Could probably do this with SetTimer and CancelSynchronousIo. }}
-   */
-  ULONGLONG start_time;
-#endif
 
 	if (ch_seek(0))
 		return;
@@ -517,35 +651,36 @@ public void scan_eof(void)
 	if (time_want_filesize > 0)
 	{
 #if MSDOS_COMPILER==WIN32C
-		start_time = GetTickCount64();
+		scan_deadline = GetTickCount64() + time_want_filesize;
 #else
 		set_mstimer(time_want_filesize);
 #endif
 	}
-	while (pos != NULL_POSITION)
+	for (;;)
 	{
 		/* For efficiency, only add one every 256 line numbers. */
-		if ((linenum++ % 256) == 0)
-			add_lnum(linenum, pos);
-		pos = forw_raw_line(pos, NULL, NULL);
-		if (ABORT_SIGS() || (sigs & S_TIMER)
-#if MSDOS_COMPILER==WIN32C
-			|| (time_want_filesize > 0 && GetTickCount64() > start_time + time_want_filesize)
-#endif
-			)
+		n = forw_line_starts(pos, NULL_POSITION, 256, &dmsg, NULL, &pos);
+		if (ABORT_SIGS() || (sigs & S_TIMER))
 		{
 			abort_delayed_msg(&dmsg);
 			break;
 		}
-		delayed_msg(&dmsg);
+		if (n < 256)
+		{
+			break;
+		}
+		linenum += n;
+		add_lnum(linenum, pos);
 	}
-#if MSDOS_COMPILER!=WIN32C
 	if (time_want_filesize > 0)
 	{
+#if MSDOS_COMPILER==WIN32C
+		scan_deadline = 0;
+#else
 		set_mstimer(0);
+#endif
 		sigs &= ~S_TIMER;
 	}
-#endif
 	scanning_eof = FALSE;
 }
 

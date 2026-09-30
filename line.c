@@ -433,11 +433,9 @@ public void plinestart(POSITION pos)
 	{
 		/*
 		 * Get the line number and put it in the current line.
-		 * {{ Note: since find_linenum calls forw_raw_line,
-		 *    it may seek in the input file, requiring the caller 
+		 * {{ Note: since find_linenum reads the input file,
+		 *    it may seek in it, requiring the caller
 		 *    of plinestart to re-seek if necessary. }}
-		 * {{ Since forw_raw_line modifies linebuf, we must
-		 *    do this first, before storing anything in linebuf. }}
 		 */
 		linenum = find_linenum(pos);
 	}
