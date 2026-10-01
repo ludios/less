@@ -17,7 +17,7 @@ PIECE = 256 * 1024
 FILLER = bytes(c for c in range(0x20, 0x7f) if c != ord("#"))
 # Offsets within the long line; STRADDLE puts a marker across a piece boundary.
 LONG_LINE = 600000
-LONG_MARKERS = [10, PIECE - 30, PIECE + 5, 2 * PIECE - 30, 2 * PIECE + 100, LONG_LINE - 7]
+LONG_MARKERS = [10, PIECE - 30, PIECE + 5, 2 * PIECE - 30, 2 * PIECE, 2 * PIECE + 100, LONG_LINE - 7]
 STRADDLE = PIECE - 3
 
 
@@ -198,3 +198,31 @@ def test_matches_stay_highlighted_while_paging(marker_file):
             assert less.keys(" ")
         assert less.quit()
     assert seen >= len(offsets)
+
+
+def test_caret_matches_only_at_line_starts(marker_file):
+    """^ doesn't match where search_range cuts a long line into pieces (a marker is at one)."""
+    path, data, offsets, _ = marker_file
+    want = sorted(line_number_at(data, off) for off in offsets.values() if off == 0 or data[off - 1] == 0x0a)
+    visited = []
+    with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/^#M\n")
+        while less.prompt() is not None:
+            visited.append(less.prompt()[1])
+            assert less.keys("n")
+            assert len(visited) <= len(want), "too many matches: %s" % visited
+    assert visited == want
+
+
+@pytest.mark.parametrize("k", [2, 4, 5, 6])
+def test_nth_match_counts_lines(marker_file, k):
+    """k/#M goes to the k-th line with a match, however many pieces of a long line match."""
+    path = marker_file[0]
+    with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/#M\n")
+        for _ in range(k - 1):
+            assert less.keys("n")
+        want = less.prompt()[1]
+    with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("%d/#M\n" % k)
+        assert less.prompt()[1] == want

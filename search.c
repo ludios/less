@@ -1549,7 +1549,8 @@ static void osc8_shift_visible(void)
  * search_range reads a line longer than this many bytes in pieces,
  * each searched as though it were a line, so that searching a very
  * long line doesn't need much memory.  A match can't span two pieces.
- * (Filters need whole lines, so while filtering it reads whole lines.)
+ * Filters and searches for non-matching lines (/!) need whole lines,
+ * so for them it reads whole lines, needing memory in proportion.
  */
 #define SEARCH_PIECE    (256L*1024)
 
@@ -1591,6 +1592,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	lbool at_line_start;
 	lbool cut = FALSE;        /* pos is where we cut a long line into pieces */
 	lbool piece_cut = FALSE;  /* linepos is where we cut a long line into pieces */
+	lbool line_counted = FALSE; /* we've counted a match in this piece's line */
 	size_t piece_len = SEARCH_PIECE;
 	int skip_bytes = 0;
 	size_t swidth = (size_t) (sc_width - line_pfx_width()); /*{{type-issue}}*/
@@ -1603,6 +1605,11 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		return (-1);
 	oldpos = pos;
 	at_line_start = is_line_start(pos);
+	/* Whether a line doesn't match can't be told from one piece of it. */
+	if (search_type & SRCH_NO_MATCH)
+	{
+		piece_len = size_t_null;
+	}
 #if HILITE_SEARCH
 	if (is_filtering())
 	{
@@ -1657,6 +1664,10 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			 */
 			linepos = pos;
 			piece_cut = cut;
+			if (!piece_cut)
+			{
+				line_counted = FALSE;
+			}
 			pos = forw_raw_line_len(pos, piece_len, &line, &line_len);
 		} else
 		{
@@ -1664,9 +1675,13 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			 * Read the previous line and save the
 			 * starting position of that line in linepos.
 			 */
-			if (linenum != 0 && at_line_start)
+			if (at_line_start)
 			{
-				linenum--;
+				line_counted = FALSE;
+				if (linenum != 0)
+				{
+					linenum--;
+				}
 			}
 			pos = back_raw_line_len(pos, piece_len, &line, &line_len);
 			linepos = pos;
@@ -1800,8 +1815,9 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		 */
 		if (prev_pattern(&search_info))
 		{
+			/* A piece we cut from a long line doesn't start a line, for ^. */
 			line_match = match_pattern(info_compiled(&search_info), search_info.text,
-				cline, line_len, 0, sp, ep, NSP, 0, search_type);
+				cline, line_len, 0, sp, ep, NSP, piece_cut, search_type);
 			if (line_match)
 			{
 				/*
@@ -1817,7 +1833,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 					 */
 					hilite_line(linepos + skip_bytes, cline, line_len, chpos, sp, ep, NSP);
 #endif
-				} else if (--matches <= 0)
+				} else if (!line_counted && --matches <= 0)
 				{
 					/*
 					 * Found the one match we're looking for.
@@ -1871,6 +1887,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 						*plinepos = line_start;
 					return (0);
 				}
+				line_counted = TRUE;
 			}
 		}
 		free(cline);
