@@ -1839,7 +1839,8 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 	int col = (saved_col < 0) ? 0 : saved_col;
 	LWCHAR prev_ch = 0;
 	struct ansi_state *pansi = NULL;
-	POSITION chpos;
+	lbool pending_cr = FALSE;
+	POSITION chpos = NULL_POSITION; /* An interrupt may stop the loop before it reads a char. */
 	int start_col = col;
 
 	if (ch_seek(saved_pos != NULL_POSITION ? saved_pos : linepos))
@@ -1854,6 +1855,15 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 			break;
 		chpos = ch_tell();
 		ch = ch_read_utf8('\n', &raw_width);
+		/*
+		 * pappend_b shows a run of CRs as one ^M, once it sees
+		 * the next char; if the line ends there, they don't show.
+		 */
+		if (pending_cr && (raw_width > 0 || (ch != '\r' && ch != '\n')))
+		{
+			col += (int) strlen(prchar('\r'));
+			pending_cr = FALSE;
+		}
 		start_col = col;
 		if (raw_width > 0)
 		{
@@ -1875,6 +1885,9 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 		{
 			/* start of ansi sequence */
 			(void) ansi_step(pansi, ch);
+		} else if (ch == '\r' && (proc_return == OPT_ON || (bs_mode == BS_SPECIAL && proc_return == OPT_OFF)))
+		{
+			pending_cr = TRUE;
 		} else
 		{
 			cw = char_columns(ch, prev_ch, col);

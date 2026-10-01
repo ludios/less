@@ -170,3 +170,29 @@ def column_at(data, offset):
             break
         col += TABSTOP - col % TABSTOP if width == 0 else width
     return col
+
+
+def chopped_text(data, offset, width):
+    """
+    Return the text less shows (with -S) from a byte to the right,
+    for the units which fit in width columns.
+      data:   the file's contents.
+      offset: a byte offset at the start of a unit.
+      width:  the number of columns.
+    """
+    end = data.find(b"\n", offset)
+    end = len(data) if end < 0 else end
+    col = column_at(data, offset)
+    start_col = col
+    text = ""
+    for unit_offset, t, w in line_units(data, data.rfind(b"\n", 0, offset) + 1, end):
+        if unit_offset < offset:
+            continue
+        if w == 0:
+            w = TABSTOP - col % TABSTOP
+            t = " " * w
+        if col + w - start_col > width:
+            break
+        text += t
+        col += w
+    return text

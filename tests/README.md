@@ -17,6 +17,9 @@ these tests check properties instead:
   checks that each match is on screen and highlighted.
 - `test_linenum.py` moves around (Ng, N%, G, scrolling) in files and
   pipes, and checks the line numbers less reports against the file.
+- `test_chop.py` toggles -S partway down a wrapped long line (with
+  control characters, tabs, CRs, wide and invalid UTF-8) and checks
+  that the same text stays at the top left.
 - `test_interrupt.py` checks that ^C stops long operations on a sparse
   16 GiB line of NULs and on a pipe, and that less stays usable and
   small.

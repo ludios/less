@@ -63,6 +63,8 @@ def make_files(rng):
         b"end",
     ])
     files["nul_line"] = b"head\n" + b"\0" * 100000 + b"\ntail\n"
+    files["long_mixed"] = (random_line(rng, 20000, UTF8 + [b"\r", b"\r\r", b"\t"] + [bytes([c]) for c in CONTROLS]) + b"\n"
+        + b"\xff" * 30 + random_line(rng, 3000) + b"\n")
     return files
 
 
