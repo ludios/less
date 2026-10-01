@@ -5,12 +5,11 @@ much memory doing them.
 """
 import pytest
 
-from lessdrive import PROMPT, Less
+from lessdrive import MAX_RSS_KB, PROMPT, Less
 from model import screen_lines
 from screencheck import check_screen, line_index
 
 GIB = 1 << 30
-MAX_RSS_KB = 64 * 1024
 
 
 @pytest.fixture(scope="module")
@@ -31,8 +30,7 @@ def interrupt_and_check(less):
     assert less.cpu_ticks() is not None
     less.interrupt()
     assert less.wait_idle(timeout=2), "still busy 2 s after ^C"
-    if less.prompt() is None:
-        assert less.keys("\r", timeout=2)  # Dismiss a message.
+    assert less.dismiss_messages()
     assert less.prompt() is not None, "no prompt: %r" % less.lines()[-1]
     assert less.peak_rss_kb() < MAX_RSS_KB
     assert less.quit(), "q didn't quit"
@@ -86,12 +84,12 @@ def test_interrupt_chopped_huge_line(huge_nul):
 
 def test_interrupt_end_of_endless_pipe():
     """G on an endless pipe, then ^C: G is cancelled, rather than going to wherever reading stopped."""
+    # Not long: until ^C, less keeps all it reads from the pipe.
     with Less(["-n", "-f", PROMPT], rows=24, cols=80, stdin_cmd="cat /dev/zero") as less:
-        assert not less.keys("G", timeout=1.5), "finished too soon to test"
+        assert not less.keys("G", timeout=0.5), "finished too soon to test"
         less.interrupt()
         assert less.wait_idle(timeout=2), "still busy 2 s after ^C"
-        if less.prompt() is None:
-            assert less.keys("\r")  # Dismiss a message.
+        assert less.dismiss_messages()
         assert less.prompt()[0] == 0
         assert less.quit(), "q didn't quit"
 

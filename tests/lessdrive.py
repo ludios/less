@@ -29,7 +29,11 @@ atexit.register(shutil.rmtree, HOME, True)
 # A prompt that reports the byte offset of the top screen line,
 # the line number of the top line, and whether we're at EOF.
 PROMPT = "-Ps[%bt %lt ?e1:0.]"
-PROMPT_RE = re.compile(r"^\[(\d+) (\d*|\?) ([01])\]")
+PROMPT_RE = re.compile(r"^\[(\d+|\?) (\d*|\?) ([01])\]")
+
+# Memory (KiB) less should stay within, even for huge inputs,
+# unless it's keeping a pipe's or a device's data.
+MAX_RSS_KB = 64 * 1024
 
 
 class Less:
@@ -179,14 +183,28 @@ class Less:
     def prompt(self):
         """
         Parse the prompt set by PROMPT.
-        Returns (top byte offset, top line number or None, at EOF), or None
-        if the bottom line isn't such a prompt (e.g. it shows a message).
+        Returns (top byte offset, top line number, at EOF), with None for an
+        offset or line number less doesn't know; or None if the bottom line
+        isn't such a prompt (e.g. it shows a message).
         """
         m = PROMPT_RE.match(self.lines()[-1])
         if m is None:
             return None
-        linenum = m.group(2)
-        return (int(m.group(1)), int(linenum) if linenum.isdigit() else None, m.group(3) == "1")
+        top, linenum = m.group(1), m.group(2)
+        return (int(top) if top.isdigit() else None, int(linenum) if linenum.isdigit() else None, m.group(3) == "1")
+
+    def dismiss_messages(self, limit=4):
+        """
+        Press RETURN while the bottom line shows a message waiting for it.
+          limit: the most messages to dismiss (some commands give a few in a row).
+        Returns whether the messages are gone.
+        """
+        for _ in range(limit):
+            if not self.lines()[-1].rstrip().endswith("(press RETURN)"):
+                return True
+            if not self.keys("\r"):
+                return False
+        return not self.lines()[-1].rstrip().endswith("(press RETURN)")
 
     def peak_rss_kb(self):
         """Return the peak resident set size of less, in KiB."""

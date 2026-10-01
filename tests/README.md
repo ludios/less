@@ -25,6 +25,10 @@ these tests check properties instead:
   stays usable and small.
 - `test_prompt.py` checks that file names in the prompt can't send
   escape sequences to the terminal.
+- `test_devices.py` opens devices with no real size: `/dev/null` (every
+  command leaves less at the empty file's end) and `/dev/zero` (the
+  first screen, ^C during endless searches, G and F, and bounded memory
+  with -B).
 
 `model.py` describes how less lays out text in wrapping mode with
 LANG=C.UTF-8 and default options, except that -R is off (`LESS=-+R`, unless
