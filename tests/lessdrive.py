@@ -3,13 +3,16 @@ Run less in a pseudo-terminal, send it keys, and look at its screen
 (as rendered by the pyte terminal emulator), its prompt, and its
 resource use.
 """
+import atexit
 import fcntl
 import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
+import tempfile
 import termios
 import time
 
@@ -17,6 +20,11 @@ import pyte
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LESS_BIN = os.environ.get("LESS_BIN") or os.path.join(REPO, "less")
+
+# An empty HOME of our own, so that no lesskey file (the user's, or in a
+# shared /tmp, another user's) changes what less does.
+HOME = tempfile.mkdtemp(prefix="lessdrive-home-")
+atexit.register(shutil.rmtree, HOME, True)
 
 # A prompt that reports the byte offset of the top screen line,
 # the line number of the top line, and whether we're at EOF.
@@ -45,7 +53,7 @@ class Less:
             "LANG": "C.UTF-8",
             "LESSHISTFILE": "-",
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": os.environ.get("TMPDIR", "/tmp"),
+            "HOME": HOME,
             "LESS": "-+R",  # model.py doesn't know -R, the default since less 712.
         }
         for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
