@@ -1207,11 +1207,14 @@ public int pappend_b(char c, POSITION pos, lbool before_pendc)
 		if (ch == '\r' && pendc == '\r')
 			return (0);
 		if (do_append(pendc, NULL, pendpos))
+		{
 			/*
-			 * Oops.  We've probably lost the char which
-			 * was in pendc, since caller won't back up.
+			 * The pending char doesn't fit on this line.
+			 * Have the caller back up to it, so that it
+			 * starts the next line.
 			 */
-			return (1);
+			return ((int) (pos - pendpos) + 1);
+		}
 		pendc = '\0';
 	}
 
