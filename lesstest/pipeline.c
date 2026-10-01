@@ -154,6 +154,10 @@ LessPipeline* create_less_pipeline(char* const* argv, int argc, char* const* env
 	pipeline->screen_pid = fork();
 	if (!pipeline->screen_pid) // child: lt_screen
 	{
+		// Don't keep less's input open, or less never sees EOF when we're done.
+		if (pipeline->less_in_pipe[WR] >= 0) {
+			close(pipeline->less_in_pipe[WR]);
+		}
 		if (verbose) sleep(1); // avoid interleaved startup output
 		become_child_screen(lt_screen, pipeline->screen_width, pipeline->screen_height, pipeline->screen_in_pipe, pipeline->screen_out_pipe);
 	}
