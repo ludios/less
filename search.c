@@ -646,13 +646,12 @@ public POSITION next_unfiltered(POSITION pos)
 }
 
 /*
- * Set the hshift for the line starting at line_pos so that the string 
- * between start_off and end_off is visible on the screen.
+ * Set the hshift so that the string between start_pos and end_pos
+ * (within one line) is visible on the screen.
  */
-static void shift_visible(POSITION line_pos, size_t start_off, size_t end_off)
+static void shift_visible(POSITION start_pos, POSITION end_pos)
 {
-	POSITION start_pos = line_pos + start_off;
-	POSITION end_pos = line_pos + end_off;
+	POSITION line_pos = beginning_of_line(start_pos);
 	int start_col = col_from_pos(line_pos, start_pos, NULL_POSITION, -1);
 	int end_col = col_from_pos(line_pos, end_pos, start_pos, start_col);
 	int swidth = sc_width - line_pfx_width() - (rscroll_char ? 1 : 0);
@@ -1534,15 +1533,37 @@ static osc8_match osc8_search_line(int search_type, POSITION linepos, size_t ski
 static void osc8_shift_visible(void)
 {
 	if (chop_line())
-	{
-		size_t start_off = (size_t)(osc8_match_start - osc8_linepos);
-		size_t end_off = (size_t)(osc8_match_end - osc8_linepos);
-		shift_visible(osc8_linepos, start_off, end_off);
-	}
+		shift_visible(osc8_match_start, osc8_match_end);
 	/* {{ What about the (plastlinepos != NULL) case in search_range? }} */
 }
 
 #endif /* OSC8_LINK */
+
+/*
+ * search_range reads a line longer than this many bytes in pieces,
+ * each searched as though it were a line, so that searching a very
+ * long line doesn't need much memory.  A match can't span two pieces.
+ * (Filters need whole lines, so while filtering it reads whole lines.)
+ */
+#define SEARCH_PIECE    (256L*1024)
+
+/*
+ * Is pos the start of a line?
+ * Like the line numbering, this treats the end of the file
+ * as a line start even if the last line has no final newline.
+ */
+static lbool is_line_start(POSITION pos)
+{
+	if (pos <= ch_zero() || pos == ch_length())
+	{
+		return (TRUE);
+	}
+	if (ch_seek(pos-1))
+	{
+		return (FALSE);
+	}
+	return (ch_forw_get() == '\n');
+}
 
 /*
  * Search a subset of the file, specified by start/end position.
@@ -1561,6 +1582,9 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	size_t cvt_len;
 	int *chpos;
 	POSITION linepos, oldpos;
+	lbool at_line_start;
+	lbool piece_starts_line = TRUE;
+	size_t piece_len = SEARCH_PIECE;
 	int skip_bytes = 0;
 	size_t swidth = (size_t) (sc_width - line_pfx_width()); /*{{type-issue}}*/
 	size_t sheight = (size_t) (sc_height - sindex_from_sline(jump_sline));
@@ -1571,6 +1595,13 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	if (pos == NULL_POSITION)
 		return (-1);
 	oldpos = pos;
+	at_line_start = is_line_start(pos);
+#if HILITE_SEARCH
+	if (is_filtering())
+	{
+		piece_len = size_t_null;
+	}
+#endif
 	/* When the search wraps around, end at starting position. */
 	if ((search_type & SRCH_WRAP) && endpos == NULL_POSITION)
 		endpos = pos;
@@ -1592,7 +1623,8 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 
 		if ((endpos != NULL_POSITION && !(search_type & SRCH_WRAP) &&
 			(((search_type & SRCH_FORW) && pos >= endpos) ||
-			 ((search_type & SRCH_BACK) && pos <= endpos))) || maxlines == 0)
+			 ((search_type & SRCH_BACK) && pos <= endpos))) ||
+		    (maxlines == 0 && at_line_start))
 		{
 			/*
 			 * Reached end position without a match.
@@ -1601,9 +1633,15 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 				*pendpos = pos;
 			return (matches);
 		}
-		if (maxlines > 0)
+		if (maxlines > 0 && at_line_start)
+		{
 			maxlines--;
+		}
 
+		/*
+		 * A line longer than piece_len is read in pieces.
+		 * Line numbers and maxlines count only whole lines.
+		 */
 		if (search_type & SRCH_FORW)
 		{
 			/*
@@ -1611,19 +1649,20 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			 * starting position of that line in linepos.
 			 */
 			linepos = pos;
-			pos = forw_raw_line(pos, &line, &line_len);
-			if (linenum != 0)
-				linenum++;
+			piece_starts_line = at_line_start;
+			pos = forw_raw_line_len(pos, piece_len, &line, &line_len);
 		} else
 		{
 			/*
 			 * Read the previous line and save the
 			 * starting position of that line in linepos.
 			 */
-			pos = back_raw_line(pos, &line, &line_len);
-			linepos = pos;
-			if (linenum != 0)
+			if (linenum != 0 && at_line_start)
+			{
 				linenum--;
+			}
+			pos = back_raw_line_len(pos, piece_len, &line, &line_len);
+			linepos = pos;
 		}
 
 		if (pos == NULL_POSITION)
@@ -1658,12 +1697,29 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 					search_wrapped = TRUE;
 					search_type &= ~SRCH_WRAP;
 					linenum = find_linenum(pos);
+					at_line_start = TRUE;
 					continue;
 				}
 			}
 			if (pendpos != NULL)
 				*pendpos = oldpos;
 			return (matches);
+		}
+
+		/*
+		 * A piece shorter than piece_len ended (going forward)
+		 * or started (going back) at a line boundary.
+		 */
+		at_line_start = (line_len < piece_len || is_line_start(pos));
+		if (search_type & SRCH_FORW)
+		{
+			if (linenum != 0 && at_line_start)
+			{
+				linenum++;
+			}
+		} else
+		{
+			piece_starts_line = at_line_start;
 		}
 
 		/*
@@ -1674,8 +1730,11 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		 * the search.  Remember the line number only if
 		 * we're "far" from the last place we remembered it.
 		 */
-		if (linenums && abs((int)(pos - oldpos)) > 2048)
+		if (linenums && linenum != 0 && at_line_start && !ABORT_SIGS() &&
+		    abs((int)(pos - oldpos)) > 2048)
+		{
 			add_lnum(linenum, pos);
+		}
 		oldpos = pos;
 
 #if HILITE_SEARCH
@@ -1684,7 +1743,8 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 #endif
 		if (nosearch_header_lines && pos_in_header(linepos))
 			continue;
-		if (nosearch_header_cols)
+		skip_bytes = 0;
+		if (nosearch_header_cols && piece_starts_line)
 			skip_bytes = skip_columns(header_cols, &line, &line_len);
 #if OSC8_LINK
 		if (search_type & SRCH_OSC8)
@@ -1773,8 +1833,11 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 						{
 							size_t start_off = ptr_diff(sp[0], cline);
 							size_t end_off = ptr_diff(ep[0], cline);
-							shift_visible(linepos, chpos[start_off] + skip_bytes, chpos[end_off] + skip_bytes);
+							shift_visible(linepos + skip_bytes + chpos[start_off], linepos + skip_bytes + chpos[end_off]);
 						}
+						/* Show the whole line, not just the piece we read. */
+						if (!piece_starts_line)
+							linepos = beginning_of_line(linepos);
 					} else if (plastlinepos != NULL)
 					{
 						/*
@@ -2271,6 +2334,9 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 	POSITION nprep_endpos = prep_endpos;
 	POSITION new_epos;
 	POSITION max_epos;
+	POSITION line_start;
+	size_t piece_len = is_filtering() ? size_t_null : SEARCH_PIECE;
+	int nreads;
 	int result;
 	int i;
 
@@ -2279,9 +2345,20 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 
 	/*
 	 * Make sure our prep region always starts at the beginning of
-	 * a line. (search_range takes care of the end boundary below.)
+	 * a line, or of one of the pieces search_range reads a very long
+	 * line in. (search_range takes care of the end boundary below.)
 	 */
-	spos = back_raw_line(spos+1, NULL, NULL);
+	line_start = back_raw_line(spos+1, NULL, NULL);
+	nreads = maxlines;
+	if (line_start != NULL_POSITION && piece_len != size_t_null && spos > line_start)
+	{
+		spos = line_start + ((spos - line_start) / SEARCH_PIECE) * SEARCH_PIECE;
+		/* A screen line within a long line may run on into the next piece. */
+		nreads++;
+	} else
+	{
+		spos = line_start;
+	}
 
 	/*
 	 * If we're limited to a max number of lines, figure out the
@@ -2292,8 +2369,8 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 	else
 	{
 		max_epos = spos;
-		for (i = 0;  i < maxlines;  i++)
-			max_epos = forw_raw_line(max_epos, NULL, NULL);
+		for (i = 0;  i < nreads;  i++)
+			max_epos = forw_raw_line_len(max_epos, piece_len, NULL, NULL);
 	}
 	if (epos == NULL_POSITION || (max_epos != NULL_POSITION && epos > max_epos))
 		epos = max_epos;

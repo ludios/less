@@ -1966,6 +1966,9 @@ public void null_line(void)
 /*
  * Analogous to forw_line(), but deals with "raw lines":
  * lines which are not split for screen width.
+ *   read_len: stop after this many bytes, if not size_t_null or 0.
+ *   linep:    if not NULL, set to the text of the line;
+ *             if NULL, the text isn't stored, which saves memory.
  * {{ This is supposed to be more efficient than forw_line(). }}
  */
 public POSITION forw_raw_line_len(POSITION curr_pos, size_t read_len, constant char **linep, size_t *line_lenp)
@@ -1987,9 +1990,9 @@ public POSITION forw_raw_line_len(POSITION curr_pos, size_t read_len, constant c
 			new_pos = ch_tell();
 			break;
 		}
-		if (n >= size_linebuf-1)
+		if (linep != NULL)
 		{
-			if (expand_linebuf())
+			if (n >= size_linebuf-1 && expand_linebuf())
 			{
 				/*
 				 * Overflowed the input buffer.
@@ -1998,8 +2001,9 @@ public POSITION forw_raw_line_len(POSITION curr_pos, size_t read_len, constant c
 				new_pos = ch_tell() - 1;
 				break;
 			}
+			linebuf.buf[n] = (char) c;
 		}
-		linebuf.buf[n++] = (char) c;
+		n++;
 		if (read_len != size_t_null && read_len > 0 && n >= read_len)
 		{
 			new_pos = ch_tell();
@@ -2007,9 +2011,11 @@ public POSITION forw_raw_line_len(POSITION curr_pos, size_t read_len, constant c
 		}
 		c = ch_forw_get();
 	}
-	linebuf.buf[n] = '\0';
 	if (linep != NULL)
+	{
+		linebuf.buf[n] = '\0';
 		*linep = linebuf.buf;
+	}
 	if (line_lenp != NULL)
 		*line_lenp = n;
 	return (new_pos);
@@ -2022,11 +2028,20 @@ public POSITION forw_raw_line(POSITION curr_pos, constant char **linep, size_t *
 
 /*
  * Analogous to back_line(), but deals with "raw lines".
+ *   curr_pos: normally the start of the line after the one we want.
+ *             If the byte before it isn't a newline (curr_pos is within
+ *             a line, or the end of a file with no final newline),
+ *             that byte is part of the line we return.
+ *   read_len: stop after this many bytes, if not size_t_null or 0;
+ *             the line we return then starts within a line.
+ *   linep:    if not NULL, set to the text of the line;
+ *             if NULL, the text isn't stored, which saves memory.
  * {{ This is supposed to be more efficient than back_line(). }}
  */
-public POSITION back_raw_line(POSITION curr_pos, constant char **linep, size_t *line_lenp)
+public POSITION back_raw_line_len(POSITION curr_pos, size_t read_len, constant char **linep, size_t *line_lenp)
 {
 	size_t n;
+	size_t len;
 	int c;
 	POSITION new_pos;
 
@@ -2037,9 +2052,23 @@ public POSITION back_raw_line(POSITION curr_pos, constant char **linep, size_t *
 	set_line_contig_pos(NULL_POSITION);
 	n = size_linebuf;
 	linebuf.buf[--n] = '\0';
-	for (;;)
+	len = 0;
+	/*
+	 * Look at the byte before curr_pos (if any; curr_pos may be one
+	 * past the end of the file), leaving the read pointer on it.
+	 * Skip it if it's the newline which ends the line.
+	 */
+	c = ch_forw_get();
+	if (c != EOI)
 	{
 		c = ch_back_get();
+	}
+	if (c == '\n' || c == EOI)
+	{
+		c = ch_back_get();
+	}
+	for (;;)
+	{
 		if (c == '\n' || ABORT_SIGS())
 		{
 			/*
@@ -2059,36 +2088,55 @@ public POSITION back_raw_line(POSITION curr_pos, constant char **linep, size_t *
 			new_pos = ch_zero();
 			break;
 		}
-		if (n <= 0)
+		if (read_len != size_t_null && read_len > 0 && len >= read_len)
 		{
-			size_t old_size_linebuf = size_linebuf;
-			char *fm;
-			char *to;
-			if (expand_linebuf())
-			{
-				/*
-				 * Overflowed the input buffer.
-				 * Pretend the line ended here.
-				 */
-				new_pos = ch_tell() + 1;
-				break;
-			}
 			/*
-			 * Shift the data to the end of the new linebuf.
+			 * We've read enough.
+			 * Pretend the line started here.
 			 */
-			for (fm = linebuf.buf + old_size_linebuf - 1,
-			      to = linebuf.buf + size_linebuf - 1;
-			     fm >= linebuf.buf;  fm--, to--)
-				*to = *fm;
-			n = size_linebuf - old_size_linebuf;
+			new_pos = ch_tell() + 1;
+			break;
 		}
-		linebuf.buf[--n] = (char) c;
+		if (linep != NULL)
+		{
+			if (n <= 0)
+			{
+				size_t old_size_linebuf = size_linebuf;
+				char *fm;
+				char *to;
+				if (expand_linebuf())
+				{
+					/*
+					 * Overflowed the input buffer.
+					 * Pretend the line ended here.
+					 */
+					new_pos = ch_tell() + 1;
+					break;
+				}
+				/*
+				 * Shift the data to the end of the new linebuf.
+				 */
+				for (fm = linebuf.buf + old_size_linebuf - 1,
+				      to = linebuf.buf + size_linebuf - 1;
+				     fm >= linebuf.buf;  fm--, to--)
+					*to = *fm;
+				n = size_linebuf - old_size_linebuf;
+			}
+			linebuf.buf[--n] = (char) c;
+		}
+		len++;
+		c = ch_back_get();
 	}
 	if (linep != NULL)
 		*linep = &linebuf.buf[n];
 	if (line_lenp != NULL)
-		*line_lenp = size_linebuf - 1 - n;
+		*line_lenp = len;
 	return (new_pos);
+}
+
+public POSITION back_raw_line(POSITION curr_pos, constant char **linep, size_t *line_lenp)
+{
+	return back_raw_line_len(curr_pos, size_t_null, linep, line_lenp);
 }
 
 /*
