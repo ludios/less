@@ -1233,8 +1233,13 @@ public int pappend_b(char c, POSITION pos, lbool before_pendc)
 			/*
 			 * The pending char doesn't fit on this line.
 			 * Have the caller back up to it, so that it
-			 * starts the next line.
+			 * starts the next line (unless that's absurdly far:
+			 * a run of over INT_MAX CRs).
 			 */
+			if (pos - pendpos >= INT_MAX)
+			{
+				return (1);
+			}
 			return ((int) (pos - pendpos) + 1);
 		}
 		pendc = '\0';

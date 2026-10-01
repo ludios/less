@@ -287,10 +287,11 @@ get_forw_line:
 				{
 					/*
 					 * We're word-wrapping, so go back to the last space.
-					 * However, if it's the space itself that couldn't fit,
-					 * simply ignore it and any subsequent spaces.
+					 * However, if it's the space itself that couldn't fit
+					 * (rather than a pending CR or incomplete character
+					 * before it), simply ignore it and any subsequent spaces.
 					 */
-					if (c == ' ' || c == '\t')
+					if ((c == ' ' || c == '\t') && backchars == 1)
 					{
 						do
 						{
@@ -564,7 +565,8 @@ get_back_line:
 				new_pos -= backchars;
 			} else
 			{
-				if (c == ' ' || c == '\t')
+				/* As in forw_line_seg. */
+				if ((c == ' ' || c == '\t') && backchars == 1)
 				{
 					for (;;)
 					{
@@ -614,6 +616,20 @@ get_back_line:
 		}
 		if (new_pos >= curr_pos)
 		{
+			/*
+			 * At the end of the file, an incomplete character which
+			 * doesn't fit starts another screen line, as in forw_line_seg.
+			 */
+			if (curr_pos == ch_length() && !chop_line() && hshift == 0)
+			{
+				backchars = pflushmbc();
+				if (backchars > 0)
+				{
+					pshift_all();
+					new_pos -= backchars;
+					goto loop;
+				}
+			}
 			edisp_pos = new_pos;
 			break;
 		}

@@ -942,6 +942,8 @@ public void ch_init(int f, int flags, ssize_t nread)
 	}
 	if (thisfile->file == -1)
 		thisfile->file = f;
+	/* Positions from the file we had open are no longer contiguous with anything. */
+	set_line_contig_pos(NULL_POSITION);
 
 	/*
 	 * Figure out the size of the file, if we can.
