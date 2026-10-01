@@ -647,11 +647,11 @@ public POSITION next_unfiltered(POSITION pos)
 
 /*
  * Set the hshift so that the string between start_pos and end_pos
- * (within one line) is visible on the screen.
+ * is visible on the screen.
+ *   line_pos: the start of the line they're in.
  */
-static void shift_visible(POSITION start_pos, POSITION end_pos)
+static void shift_visible(POSITION line_pos, POSITION start_pos, POSITION end_pos)
 {
-	POSITION line_pos = beginning_of_line(start_pos);
 	int start_col = col_from_pos(line_pos, start_pos, NULL_POSITION, -1);
 	int end_col = col_from_pos(line_pos, end_pos, start_pos, start_col);
 	int swidth = sc_width - line_pfx_width() - (rscroll_char ? 1 : 0);
@@ -1539,7 +1539,9 @@ static osc8_match osc8_search_line(int search_type, POSITION linepos, size_t ski
 static void osc8_shift_visible(void)
 {
 	if (chop_line())
-		shift_visible(osc8_match_start, osc8_match_end);
+	{
+		shift_visible(beginning_of_line(osc8_match_start), osc8_match_start, osc8_match_end);
+	}
 	/* {{ What about the (plastlinepos != NULL) case in search_range? }} */
 }
 
@@ -1605,6 +1607,11 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		return (-1);
 	oldpos = pos;
 	at_line_start = is_line_start(pos);
+	/*
+	 * prep_hilite starts a search only at the start of a line, or of a
+	 * piece of one; a user's search may start anywhere, as if at a line start.
+	 */
+	cut = (search_type & SRCH_FIND_ALL) && !at_line_start;
 	/* Whether a line doesn't match can't be told from one piece of it. */
 	if (search_type & SRCH_NO_MATCH)
 	{
@@ -1778,7 +1785,9 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			if (osc8_search_line(search_type, linepos, (size_t) skip_bytes, line, line_len, osc8_search_param, NULL_POSITION, &matches) != OSC8_NO_MATCH)
 			{
 				if (plinepos != NULL)
-					*plinepos = linepos;
+				{
+					*plinepos = piece_cut ? beginning_of_line(linepos) : linepos;
+				}
 				osc8_shift_visible();
 				return (0);
 			}
@@ -1841,6 +1850,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 					 * the piece of a long line we read it in).
 					 */
 					POSITION line_start = piece_cut ? beginning_of_line(linepos) : linepos;
+					POSITION cline_pos = linepos + skip_bytes; /* where cline's text starts in the file */
 #if HILITE_SEARCH
 					if (hilite_search == OPT_ON)
 					{
@@ -1862,7 +1872,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 						{
 							size_t start_off = ptr_diff(sp[0], cline);
 							size_t end_off = ptr_diff(ep[0], cline);
-							shift_visible(linepos + skip_bytes + chpos[start_off], linepos + skip_bytes + chpos[end_off]);
+							shift_visible(line_start, cline_pos + chpos[start_off], cline_pos + chpos[end_off]);
 						}
 					} else if (plastlinepos != NULL)
 					{
@@ -1876,15 +1886,19 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 						 */
 						if (ep[0] != NULL)
 						{
-							size_t end_off = (size_t) (linepos - line_start) + ptr_diff(ep[0], cline);
+							size_t end_off = (size_t) (cline_pos - line_start) + ptr_diff(ep[0], cline);
 							if (end_off >= swidth * sheight / 4) /* heuristic */
-								*plastlinepos = get_lastlinepos(line_start, linepos + skip_bytes + chpos[ptr_diff(ep[0], cline)], (int) sheight);
+							{
+								*plastlinepos = get_lastlinepos(line_start, cline_pos + chpos[ptr_diff(ep[0], cline)], (int) sheight);
+							}
 						}
 					}
 					free(cline);
 					free(chpos);
 					if (plinepos != NULL)
+					{
 						*plinepos = line_start;
+					}
 					return (0);
 				}
 				line_counted = TRUE;
@@ -2363,51 +2377,72 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 	POSITION max_epos;
 	POSITION line_start;
 	size_t piece_len = is_filtering() ? size_t_null : SEARCH_PIECE;
+	lbool ends_line;
 	int nreads;
 	int result;
 	int i;
 
 	if (!prev_pattern(&search_info) && !is_filtering())
-		return;
-
-	/*
-	 * Within a very long line, most calls are for a screen line we've
-	 * already prepared; don't scan back to the start of the line
-	 * just to find that out.
-	 */
-	if (maxlines >= 0 && epos == NULL_POSITION &&
-	    prep_startpos != NULL_POSITION && spos >= prep_startpos &&
-	    (prep_endpos == NULL_POSITION || prep_endpos - spos >= SEARCH_PIECE))
-		return;
-
-	/*
-	 * Make sure our prep region always starts at the beginning of
-	 * a line, or of one of the pieces search_range reads a very long
-	 * line in. (search_range takes care of the end boundary below.)
-	 */
-	line_start = back_raw_line(spos+1, NULL, NULL);
-	nreads = maxlines;
-	if (line_start != NULL_POSITION && piece_len != size_t_null && spos > line_start)
 	{
-		spos = line_start + ((spos - line_start) / SEARCH_PIECE) * SEARCH_PIECE;
-		/* A screen line within a long line may run on into the next piece. */
-		nreads++;
+		return;
+	}
+
+	nreads = maxlines;
+	if (prep_startpos != NULL_POSITION && spos >= prep_startpos &&
+	    (prep_endpos == NULL_POSITION || spos <= prep_endpos))
+	{
+		/*
+		 * spos is in (or just after) the prepared region, which ends
+		 * at the start of a line, or of a piece of a long line.
+		 * Unless the region already covers spos's screen line,
+		 * carry on from its end, without scanning back to find
+		 * where spos's line starts.
+		 */
+		if (prep_endpos == NULL_POSITION)
+		{
+			return;
+		}
+		ends_line = is_line_start(prep_endpos);
+		if (maxlines >= 0 && epos == NULL_POSITION && spos < prep_endpos &&
+		    (ends_line || (!chop_line() && prep_endpos - spos >= SEARCH_PIECE)))
+		{
+			return;
+		}
+		spos = prep_endpos;
 	} else
 	{
-		spos = line_start;
+		/*
+		 * Make sure our prep region always starts at the beginning of
+		 * a line, or of one of the pieces search_range reads a very long
+		 * line in. (search_range takes care of the end boundary below.)
+		 */
+		line_start = back_raw_line(spos+1, NULL, NULL);
+		if (line_start != NULL_POSITION && piece_len != size_t_null && spos > line_start && !chop_line())
+		{
+			spos = line_start + ((spos - line_start) / SEARCH_PIECE) * SEARCH_PIECE;
+			/* A screen line within a long line may run on into the next piece. */
+			nreads++;
+		} else
+		{
+			spos = line_start;
+		}
 	}
 
 	/*
 	 * If we're limited to a max number of lines, figure out the
 	 * file position we should stop at.
+	 * With -S, a screen line shows all of a line (shifted), so prepare all of it.
 	 */
 	if (maxlines < 0)
+	{
 		max_epos = NULL_POSITION;
-	else
+	} else
 	{
 		max_epos = spos;
 		for (i = 0;  i < nreads;  i++)
-			max_epos = forw_raw_line_len(max_epos, piece_len, NULL, NULL);
+		{
+			max_epos = forw_raw_line_len(max_epos, chop_line() ? size_t_null : piece_len, NULL, NULL);
+		}
 	}
 	if (epos == NULL_POSITION || (max_epos != NULL_POSITION && epos > max_epos))
 		epos = max_epos;

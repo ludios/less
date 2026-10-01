@@ -226,3 +226,39 @@ def test_nth_match_counts_lines(marker_file, k):
     with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
         assert less.keys("%d/#M\n" % k)
         assert less.prompt()[1] == want
+
+
+def test_caret_highlights_only_at_line_starts(marker_file):
+    """After /^#M, a marker where a long line is cut into pieces isn't highlighted."""
+    path, data, offsets, _ = marker_file
+    at_cut = [m for m, off in offsets.items() if (off - data.rfind(b"\n", 0, off) - 1) % PIECE == 0 and data[off - 1] != 0x0a]
+    assert at_cut, "the test file should have a marker at a piece boundary"
+    expected = screen_lines(data, COLS)
+    index = line_index(expected)
+    with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/^#M\n") and less.keys("g")
+        seen = False
+        while True:
+            top, eof = check_screen(less, expected, index)
+            for m in at_cut:
+                for row, col in marker_cells(expected, top, less.rows - 1, offsets[m], 2):
+                    seen = True
+                    assert not less.reversed_cells(row)[col], "%s highlighted at row %d" % (m, row)
+            if eof:
+                break
+            assert less.keys(" ")
+        assert seen and less.quit()
+
+
+def test_chopped_match_far_into_a_line_is_highlighted(marker_file):
+    """With -S, a match more than a piece into a long line is shifted into view and highlighted."""
+    path, data, offsets, _ = marker_file
+    m = b"#M0008#"
+    assert offsets[m] - data.rfind(b"\n", 0, offsets[m]) > PIECE
+    with Less(["-f", "-c", "-S", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/" + m.decode() + "\n")
+        rows = [r for r, line in enumerate(less.lines()) if m.decode() in line]
+        assert rows, "%s isn't on the screen" % m
+        col = less.lines()[rows[0]].index(m.decode())
+        assert all(less.reversed_cells(rows[0])[col:col + len(m)]), "%s isn't highlighted" % m
+        assert less.quit()
