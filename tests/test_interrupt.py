@@ -112,3 +112,17 @@ def test_interrupt_scrolling_keeps_screen_lines_whole(files):
             assert less.keys("j")
             check_screen(less, expected, index)
         assert less.quit()
+
+
+def test_interrupt_cancels_filter(tmp_path):
+    """^C while filtering (&) stops it and cancels the filter."""
+    path = tmp_path / "numbers"
+    with open(path, "w") as f:
+        f.writelines("%d\n" % i for i in range(1, 20000001))
+    with Less(["-c", PROMPT, str(path)], rows=24, cols=80) as less:
+        assert not less.keys("&no such line\n", timeout=1.5), "finished too soon to test"
+        less.interrupt()
+        assert less.wait_idle(timeout=2), "still busy 2 s after ^C"
+        less.keys("\x0c")
+        assert less.lines()[0].strip() == "1", less.lines()[:2]
+        assert less.quit(), "q didn't quit"

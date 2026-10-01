@@ -48,6 +48,9 @@ class Less:
             "HOME": os.environ.get("TMPDIR", "/tmp"),
             "LESS": "-+R",  # model.py doesn't know -R, the default since less 712.
         }
+        for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
+            if name in os.environ:
+                full_env[name] = os.environ[name]  # For testing a sanitizer build.
         full_env.update(env or {})
         self.pid, self.fd = pty.fork()
         if self.pid == 0:

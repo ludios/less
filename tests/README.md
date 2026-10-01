@@ -21,8 +21,8 @@ these tests check properties instead:
   control characters, tabs, CRs, wide and invalid UTF-8) and checks
   that the same text stays at the top left.
 - `test_interrupt.py` checks that ^C stops long operations on a sparse
-  16 GiB line of NULs and on a pipe, and that less stays usable and
-  small.
+  16 GiB line of NULs, on a pipe, and while filtering, and that less
+  stays usable and small.
 
 `model.py` describes how less lays out text in wrapping mode with
 LANG=C.UTF-8 and default options, except that -R is off (`LESS=-+R`, unless
@@ -34,5 +34,7 @@ the first time, so that uv can fetch pytest and pyte):
 
     uv run --with pytest --with pyte pytest tests
 
-Set `LESS_BIN` to test another less binary. A full run takes about
-7 minutes; add `-k paging`, `-k search` and so on to run a part.
+Set `LESS_BIN` to test another less binary. `ASAN_OPTIONS` and
+`UBSAN_OPTIONS` are passed on to less, for testing a sanitizer build
+(e.g. `ASAN_OPTIONS=detect_leaks=0:log_path=/tmp/asan`). A full run takes
+about 7 minutes; add `-k paging`, `-k search` and so on to run a part.
