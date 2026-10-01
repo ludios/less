@@ -1268,6 +1268,8 @@ static lbool matches_filters(POSITION pos, char *cline, size_t line_len, int *ch
 /*
  * Get the position of the first char in the screen line which
  * puts the char just before tpos on screen.
+ * Return NULL_POSITION if that char is on the first screen anyway,
+ * or if interrupted.
  */
 static POSITION get_lastlinepos(POSITION pos, POSITION tpos, int sheight)
 {
@@ -1277,6 +1279,10 @@ static POSITION get_lastlinepos(POSITION pos, POSITION tpos, int sheight)
 	for (nlines = 0;;  nlines++)
 	{
 		POSITION npos = forw_line(pos, NULL, NULL);
+		if (ABORT_SIGS())
+		{
+			return NULL_POSITION;
+		}
 		/* If we reach EOF, no screen line ends past tpos, so stop here. */
 		if (npos == NULL_POSITION || npos >= tpos)
 		{
