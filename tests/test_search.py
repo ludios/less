@@ -262,3 +262,28 @@ def test_chopped_match_far_into_a_line_is_highlighted(marker_file):
         col = less.lines()[rows[0]].index(m.decode())
         assert all(less.reversed_cells(rows[0])[col:col + len(m)]), "%s isn't highlighted" % m
         assert less.quit()
+
+
+@pytest.mark.parametrize("header", [0, 2], ids=["no-header", "header"])
+def test_n_skips_only_headers_without_line_numbers(tmp_path, header):
+    """
+    With -n, less doesn't know line numbers, yet --no-search-headers skips
+    only the header lines: n goes on to each later line with a match.
+    """
+    lines = [b"foo %d\n" % i if i <= 2 or i % 10 == 0 else b"line %d\n" % i for i in range(1, 201)]
+    starts = [sum(map(len, lines[:i])) for i in range(len(lines))]
+    # Each match is shown just below the header, so the top line is that many lines above it.
+    want = [starts[i - header] for i, line in enumerate(lines) if line.startswith(b"foo") and i >= header]
+    path = tmp_path / "foos"
+    path.write_bytes(b"".join(lines))
+    with Less(["-n", "--no-search-headers", "--header=%d" % header, "-c", PROMPT, str(path)], rows=24, cols=80) as less:
+        assert less.keys("/foo\n")
+        visited = []
+        while True:
+            prompt = less.prompt()
+            if prompt is None:
+                break  # "Pattern not found"
+            visited.append(prompt[0])
+            assert less.keys("n")
+            assert len(visited) <= len(want), "too many matches: %s" % visited
+    assert visited == want

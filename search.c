@@ -22,7 +22,6 @@
 extern int sigs;
 extern int how_search;
 extern int caseless;
-extern int linenums;
 extern int jump_sline;
 extern int bs_mode;
 extern int proc_backspace;
@@ -1608,9 +1607,9 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 
 	if (nosearch_header_lines && pos_in_header(pos))
 		pos = header_end_pos;
-	linenum = find_linenum(pos);
 	if (pos == NULL_POSITION)
 		return (-1);
+	linenum = find_linenum(pos);
 	oldpos = pos;
 	at_line_start = is_line_start(pos);
 	/*
@@ -1767,7 +1766,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		 * the search.  Remember the line number only if
 		 * we're "far" from the last place we remembered it.
 		 */
-		if (linenums && linenum != 0 && at_line_start && !ABORT_SIGS() &&
+		if (linenum != 0 && at_line_start && !ABORT_SIGS() &&
 		    abs((int)(pos - oldpos)) > 2048)
 		{
 			add_lnum(linenum, pos);

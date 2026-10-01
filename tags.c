@@ -20,7 +20,6 @@ public char *tags = ztags;
 static int total;
 static int curseq;
 
-extern int linenums;
 extern int sigs;
 extern int ctldisp;
 
@@ -468,8 +467,10 @@ static POSITION ctagsearch(void)
 		 * remember the information we have now (the position
 		 * and line number of the current line).
 		 */
-		if (linenums)
+		if (linenum != 0)
+		{
 			add_lnum(linenum, pos);
+		}
 
 		if (ctldisp != OPT_ONPLUS)
 		{
