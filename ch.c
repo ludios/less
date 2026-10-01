@@ -180,9 +180,19 @@ static int ch_get(void)
 	}
 
 	/*
-	 * Look for a buffer holding the desired block.
+	 * Moving to another block is a good time to let an interrupt
+	 * stop whatever loop is reading: even one that only goes over
+	 * data we already have (as with a pipe, which we keep in memory).
 	 */
 	waiting_for_data = FALSE;
+	if (ABORT_SIGS())
+	{
+		return (EOI);
+	}
+
+	/*
+	 * Look for a buffer holding the desired block.
+	 */
 	h = BUFHASH(ch_block);
 	FOR_BUFS_IN_CHAIN(h, bn)
 	{
@@ -197,8 +207,6 @@ static int ch_get(void)
 			goto found;
 		}
 	}
-	if (ABORT_SIGS())
-		return (EOI);
 	if (bn == END_OF_HCHAIN(h))
 	{
 		/*
