@@ -1798,7 +1798,11 @@ static LWCHAR ch_read_utf8(int utf8_err, int *raw_width)
 	return last_ch;
 }
 
-struct col_pos { int col; POSITION pos; };
+/*
+ * col and pos: see col_vs_pos.
+ * start_col:   set by col_vs_pos to the column where the char it stopped at starts.
+ */
+struct col_pos { int col; POSITION pos; int start_col; };
 
 /*
  * Return the number of screen columns used to display a char
@@ -1836,6 +1840,7 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 	LWCHAR prev_ch = 0;
 	struct ansi_state *pansi = NULL;
 	POSITION chpos;
+	int start_col = col;
 
 	if (ch_seek(saved_pos != NULL_POSITION ? saved_pos : linepos))
 		return;
@@ -1849,6 +1854,7 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 			break;
 		chpos = ch_tell();
 		ch = ch_read_utf8('\n', &raw_width);
+		start_col = col;
 		if (raw_width > 0)
 		{
 			/*
@@ -1883,6 +1889,7 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 	if (pansi != NULL)
 		ansi_done(pansi);
 	cp->col = col;
+	cp->start_col = start_col;
 	cp->pos = chpos;
 }
 
@@ -1893,6 +1900,21 @@ public int col_from_pos(POSITION linepos, POSITION spos, POSITION saved_pos, int
 	cp.col = -1;
 	col_vs_pos(linepos, &cp, saved_pos, saved_col);
 	return cp.col;
+}
+
+/*
+ * Return the column where the char at spos starts, in the line that
+ * starts at linepos (col_from_pos gives the column just after it),
+ * or -1 if we can't tell.
+ */
+public int start_col_from_pos(POSITION linepos, POSITION spos)
+{
+	struct col_pos cp;
+	cp.pos = spos;
+	cp.col = -1;
+	cp.start_col = -1;
+	col_vs_pos(linepos, &cp, NULL_POSITION, -1);
+	return cp.start_col;
 }
 
 public POSITION pos_from_col(POSITION linepos, int col, POSITION saved_pos, int saved_col)
