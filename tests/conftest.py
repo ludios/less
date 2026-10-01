@@ -53,6 +53,8 @@ def make_files(rng):
     files["empty_lines"] = b"\n" * 5 + b"x\n" + b"\n" * 40 + b"y\n\n"
     files["no_final_newline"] = b"\n".join(random_line(rng, rng.randrange(0, 150)) for _ in range(60))
     files["one_line_no_newline"] = b"just one line"
+    # An incomplete UTF-8 character at EOF, where its <XX> form may not fit.
+    files["incomplete_char_at_eof"] = b"".join(random_line(rng, n) + b"\n" for n in (10, 78, 79, 80)) + b"x" * 79 + b"\xc3"
     files["long_lines"] = b"".join([
         b"short\n",
         random_line(rng, 300000) + b"\n",

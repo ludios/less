@@ -9,7 +9,7 @@ from lessdrive import PROMPT, Less
 from model import screen_lines
 from screencheck import check_screen, line_index
 
-SHORT_FILES = ["ascii", "controls", "tabs", "utf8", "crlf", "empty_lines", "no_final_newline", "one_line_no_newline"]
+SHORT_FILES = ["ascii", "controls", "tabs", "utf8", "crlf", "empty_lines", "no_final_newline", "one_line_no_newline", "incomplete_char_at_eof"]
 LONG_FILES = ["long_lines", "nul_line"]
 
 
