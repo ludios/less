@@ -3,6 +3,8 @@
 less
 lessecho
 lesskey
+less_t
+lessecho_t
 lesstest/lesstest
 lt_screen
 
