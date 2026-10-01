@@ -582,14 +582,23 @@ public lbool bin_file(int f, ssize_t *n)
 
 /*
  * Try to determine the size of a file by seeking to the end.
+ * The file offset is left where it was, since ch.c relies on it.
  */
 static POSITION seek_filesize(int f)
 {
+	less_off_t here;
 	less_off_t spos;
 
-	spos = less_lseek(f, (less_off_t)0, SEEK_END);
-	if (spos == BAD_LSEEK)
+	here = less_lseek(f, (less_off_t)0, SEEK_CUR);
+	if (here == BAD_LSEEK)
+	{
 		return (NULL_POSITION);
+	}
+	spos = less_lseek(f, (less_off_t)0, SEEK_END);
+	if (less_lseek(f, here, SEEK_SET) == BAD_LSEEK || spos == BAD_LSEEK)
+	{
+		return (NULL_POSITION);
+	}
 	return ((POSITION) spos);
 }
 
@@ -1156,7 +1165,20 @@ public POSITION filesize(int f)
 	less_stat_t statbuf;
 
 	if (less_fstat(f, &statbuf) >= 0)
+	{
+#ifdef S_ISBLK
+		/*
+		 * A block device's size isn't in st_size (Linux reports 0,
+		 * which would make us buffer all of it in memory, like a pipe);
+		 * seeking to its end finds it.
+		 */
+		if (S_ISBLK(statbuf.st_mode))
+		{
+			return (seek_filesize(f));
+		}
+#endif
 		return ((POSITION) statbuf.st_size);
+	}
 }
 #else
 #ifdef _OSK
