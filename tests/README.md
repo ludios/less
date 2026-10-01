@@ -23,6 +23,8 @@ these tests check properties instead:
 - `test_interrupt.py` checks that ^C stops long operations on a sparse
   16 GiB line of NULs, on a pipe, and while filtering, and that less
   stays usable and small.
+- `test_prompt.py` checks that file names in the prompt can't send
+  escape sequences to the terminal.
 
 `model.py` describes how less lays out text in wrapping mode with
 LANG=C.UTF-8 and default options, except that -R is off (`LESS=-+R`, unless
