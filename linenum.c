@@ -625,8 +625,15 @@ public LINENUM currline(int where)
 	if (pos == NULL_POSITION)
 		pos = len;
 	linenum = find_linenum(pos);
-	if (pos == len)
+	/*
+	 * The end of the file starts the line after the last, so we want
+	 * the one before it.  That leaves an empty file with 0 (no line),
+	 * which, like a line number we don't know, shows as "?".
+	 */
+	if (pos == len && linenum > 0)
+	{
 		linenum--;
+	}
 	return (linenum);
 }
 
