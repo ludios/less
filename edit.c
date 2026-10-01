@@ -237,6 +237,12 @@ static void check_modeline(constant char *line)
 }
 
 /*
+ * Look for a modeline in only this much of a line, so that a very long
+ * line doesn't need much memory.
+ */
+#define MODELINE_SCAN   (256L*1024)
+
+/*
  * Read lines from start of file and check if any are modelines.
  */
 static void check_modelines(void)
@@ -248,11 +254,20 @@ static void check_modelines(void)
 		constant char *line;
 		size_t line_len;
 		if (ABORT_SIGS())
+		{
 			return;
-		pos = forw_raw_line(pos, &line, &line_len);
+		}
+		pos = forw_raw_line_len(pos, MODELINE_SCAN, &line, &line_len);
 		if (pos == NULL_POSITION)
+		{
 			break;
+		}
 		check_modeline(line);
+		if (line_len == MODELINE_SCAN)
+		{
+			/* Skip the rest of the line, without storing it. */
+			pos = forw_raw_line(pos, NULL, NULL);
+		}
 	}
 }
 
