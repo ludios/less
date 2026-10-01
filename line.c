@@ -505,6 +505,7 @@ public unsigned line_pfx_width(void)
 /*
  * Shift line left so that the last char is just to the left
  * of the first visible column.
+ * A pending CR or incomplete character goes too: it isn't visible either.
  */
 public void pshift_all(void)
 {
@@ -512,6 +513,8 @@ public void pshift_all(void)
 	linebuf.end = linebuf.print;
 	end_column = (int) linebuf.pfx_end; /*{{type-issue}}*/
 	line_pos = NULL_POSITION;
+	pendc = '\0';
+	mbc_buf_len = 0;
 }
 
 /*
