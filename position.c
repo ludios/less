@@ -27,6 +27,7 @@ static int table_size = 0;
 extern int sc_height;
 extern int hshift;
 extern int shell_lines;
+extern int sigs;
 
 /*
  * Return the starting file position of a line displayed on the screen.
@@ -318,21 +319,27 @@ public POSITION beginning_of_line(POSITION tpos)
 public void pos_rehead(lbool adj_hshift)
 {
 	POSITION linepos;
+	int col = -1;
 	POSITION tpos = table[TOP];
 	if (tpos == NULL_POSITION)
 		return;
 	linepos = beginning_of_line(tpos);
 	if (linepos == tpos)
 		return;
-	table[TOP] = linepos;
 	if (adj_hshift)
 	{
 		/* hshift is in columns, which start_col_from_pos counts without storing the line. */
-		int col = start_col_from_pos(linepos, tpos);
-		if (col >= 0)
-		{
-			hshift = col;
-		}
+		col = start_col_from_pos(linepos, tpos);
+	}
+	if (ABORT_SIGS())
+	{
+		/* An interrupt cut those scans short; leave the screen as it was. */
+		return;
+	}
+	table[TOP] = linepos;
+	if (col >= 0)
+	{
+		hshift = col;
 	}
 	screen_trashed();
 }

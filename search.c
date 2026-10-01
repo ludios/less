@@ -670,6 +670,11 @@ static void shift_visible(POSITION line_pos, POSITION start_pos, POSITION end_po
 		else /* shift it to column match_shift */
 			new_hshift = (start_col < match_shift) ? 0 : start_col - match_shift;
 	}
+	if (ABORT_SIGS())
+	{
+		/* An interrupt cut the column counts short. */
+		return;
+	}
 	if (new_hshift != hshift)
 	{
 		hshift = new_hshift;
