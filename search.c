@@ -53,6 +53,7 @@ static POSITION prep_endpos;
 public POSITION last_search_pos = NULL_POSITION;
 public IFILE last_search_ifile = NULL;
 public POSITION header_start_pos = NULL_POSITION;
+/* Just past the header lines, or the end of the file if it ends within them. */
 static POSITION header_end_pos;
 public lbool search_wrapped = FALSE;
 public POSITION search_incr_start = NULL_POSITION;
@@ -592,8 +593,12 @@ public void set_header(POSITION pos)
 		int ln;
 		for (ln = 0; ln < header_lines; ++ln)
 		{
-			pos = forw_raw_line(pos, NULL, NULL);
-			if (pos == NULL_POSITION) break;
+			POSITION next = forw_raw_line(pos, NULL, NULL);
+			if (next == NULL_POSITION)
+			{
+				break;
+			}
+			pos = next;
 		}
 		header_end_pos = pos;
 	}

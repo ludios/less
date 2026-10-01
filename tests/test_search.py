@@ -287,3 +287,19 @@ def test_n_skips_only_headers_without_line_numbers(tmp_path, header):
             assert less.keys("n")
             assert len(visited) <= len(want), "too many matches: %s" % visited
     assert visited == want
+
+
+def test_search_after_a_pipe_drops_the_header(tmp_path):
+    """
+    With -B, less keeps only the last 64 KB of a pipe, so by line 3200 it
+    can no longer read the header lines; --no-search-headers still finds a
+    match further on.
+    """
+    lines = [b"%s %05d %s\n" % (b"MATCH" if i == 3300 else b"line ", i, b"." * 60) for i in range(1, 10001)]
+    path = tmp_path / "lines"
+    path.write_bytes(b"".join(lines))
+    with Less(["-B", "--header=2", "--no-search-headers", "-c", PROMPT], rows=24, cols=80, stdin_cmd="cat " + str(path)) as less:
+        assert less.keys("3200g")
+        assert less.keys("/MATCH\n")
+        assert any(line.startswith("MATCH 03300") for line in less.lines()), "\n".join(less.lines())
+        assert less.quit()
