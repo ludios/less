@@ -664,6 +664,11 @@ public void scan_eof(void)
 	LINENUM n;
 	struct delayed_msg dmsg;
 
+	/* Without line numbers, scanning would only find the size. */
+	if (!using_linenums() && ch_length() != NULL_POSITION)
+	{
+		return;
+	}
 	if (ch_seek(0))
 		return;
 	/*
