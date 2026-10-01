@@ -664,9 +664,10 @@ static void shift_visible(POSITION line_pos, POSITION start_pos, POSITION end_po
 		new_hshift = hshift; /* already visible; leave hshift unchanged */
 	else 
 	{
-		int eol_col = col_from_pos(line_pos, NULL_POSITION, end_pos, end_col) - swidth;
-		if (start_col >= eol_col) /* whole string is in last screen */
-			new_hshift = eol_col;
+		/* -1 if the line is too long to count its columns. */
+		int eol_col = col_from_pos(line_pos, NULL_POSITION, end_pos, end_col);
+		if (eol_col >= 0 && start_col >= eol_col - swidth) /* whole string is in last screen */
+			new_hshift = eol_col - swidth;
 		else /* shift it to column match_shift */
 			new_hshift = (start_col < match_shift) ? 0 : start_col - match_shift;
 	}
