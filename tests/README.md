@@ -1,0 +1,35 @@
+# Model-based tests for less
+
+These tests run less in a pseudo-terminal, emulated by
+[pyte](https://github.com/selectel/pyte), and compare what it shows with
+what it should show. Upstream's `lesstest` replays recorded sessions;
+these tests check properties instead:
+
+- `test_paging.py` pages forward and back through files with control
+  characters, tabs, CRs, UTF-8 (including invalid bytes and 2-column
+  characters), lines of exactly the screen width, very long lines, and
+  no final newline. It checks every screen against `model.py`, so no
+  part of any line can go missing, appear twice, or appear in the wrong
+  place.
+- `test_search.py` searches forward and back for markers in awkward
+  places: line starts and ends, before a CR, at EOF without a newline,
+  and around the 256 KiB pieces that long lines are searched in. It
+  checks that each match is on screen and highlighted.
+- `test_linenum.py` moves around (Ng, N%, G, scrolling) in files and
+  pipes, and checks the line numbers less reports against the file.
+- `test_interrupt.py` checks that ^C stops long operations on a sparse
+  16 GiB line of NULs and on a pipe, and that less stays usable and
+  small.
+
+`model.py` describes how less lays out text in wrapping mode with
+LANG=C.UTF-8 and default options, except that -R is off (`LESS=-+R`, unless
+a test sets LESS). The prompt `-Ps[%bt %lt ?e1:0.]` tells
+the tests where the top screen line starts in the file.
+
+Run from the top of the tree, after building less (with network access
+the first time, so that uv can fetch pytest and pyte):
+
+    uv run --with pytest --with pyte pytest tests
+
+Set `LESS_BIN` to test another less binary. A full run takes about
+7 minutes; add `-k paging`, `-k search` and so on to run a part.

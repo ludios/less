@@ -42,3 +42,6 @@ lessmsg.inc
 upload
 obj/
 release/
+
+# Python bytecode (tests/)
+__pycache__/

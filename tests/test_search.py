@@ -1,0 +1,200 @@
+"""
+Search for markers placed at awkward spots (line starts and ends, a CR,
+the end of a file with no final newline, and in a 600 KB line next to the
+boundaries of the pieces search_range reads long lines in), and check that
+less shows each match, highlighted, on a screen the model agrees with.
+"""
+import random
+
+import pytest
+
+from lessdrive import PROMPT, Less
+from model import line_number_at, screen_lines
+from screencheck import check_screen, line_index
+
+ROWS, COLS = 50, 200
+PIECE = 256 * 1024
+FILLER = bytes(c for c in range(0x20, 0x7f) if c != ord("#"))
+# Offsets within the long line; STRADDLE puts a marker across a piece boundary.
+LONG_LINE = 600000
+LONG_MARKERS = [10, PIECE - 30, PIECE + 5, 2 * PIECE - 30, 2 * PIECE + 100, LONG_LINE - 7]
+STRADDLE = PIECE - 3
+
+
+def marker(k):
+    """Return the k-th marker: 7 bytes, found nowhere else in the file."""
+    return b"#M%04d#" % k
+
+
+def filler(rng, n):
+    """Return n bytes of printable ASCII without '#'."""
+    return bytes(rng.choice(FILLER) for _ in range(n))
+
+
+def make_marker_file(rng):
+    """
+    Build the file to search.
+      rng: random.Random to use.
+    Returns (contents, {marker: offset}, the straddling marker).
+    """
+    out = bytearray()
+    offsets = {}
+    k = 0
+
+    def put_marker():
+        nonlocal k
+        k += 1
+        offsets[marker(k)] = len(out)
+        out.extend(marker(k))
+
+    out += b"first line "
+    put_marker()
+    out += b" here\n"
+    put_marker()
+    out += b" at the start\n" + filler(rng, 3000) + b"\nat the end "
+    put_marker()
+    out += b"\n"
+    line_start = len(out)
+    line = bytearray(filler(rng, LONG_LINE))
+    out += line
+    for off in LONG_MARKERS:
+        k += 1
+        out[line_start + off:line_start + off + 7] = marker(k)
+        offsets[marker(k)] = line_start + off
+    k += 1
+    straddler = marker(k)
+    out[line_start + STRADDLE:line_start + STRADDLE + 7] = straddler
+    out += b"\ncrlf "
+    put_marker()
+    out += b"\r\n"
+    for _ in range(30):
+        out += filler(rng, rng.randrange(0, 300)) + b"\n"
+    out += filler(rng, 5000)
+    put_marker()
+    return bytes(out), offsets, straddler
+
+
+@pytest.fixture(scope="module")
+def marker_file(tmp_path_factory):
+    """Write the file to search; returns (path, contents, offsets, straddler)."""
+    data, offsets, straddler = make_marker_file(random.Random(2))
+    path = tmp_path_factory.mktemp("search") / "markers"
+    path.write_bytes(data)
+    return str(path), data, offsets, straddler
+
+
+def marker_cells(expected, top, rows, offset, length):
+    """
+    Find where a marker appears on the screen.
+      expected: model.screen_lines() for the file (all ASCII, no -N).
+      top:      index in expected of the top screen line.
+      rows:     number of screen lines showing the file.
+      offset:   byte offset of the marker; length: its length.
+    Returns a list of (row, col) of its visible characters.
+    """
+    cells = []
+    for row in range(rows):
+        i = top + row
+        if i >= len(expected):
+            break
+        start = expected[i][0]
+        end = expected[i + 1][0] if i + 1 < len(expected) else start + COLS
+        for b in range(max(offset, start), min(offset + length, end)):
+            cells.append((row, b - start))
+    return cells
+
+
+def check_highlighted(less, expected, top, data, offsets, length=None):
+    """
+    Check that every marker on the screen shows its text, highlighted.
+      less:     the running Less.
+      expected: model.screen_lines() for the file.
+      top:      index in expected of the top screen line.
+      data:     the file's contents.
+      offsets:  {marker: offset} of the markers to check.
+      length:   how much of each marker the search matched (all of it if None).
+    Returns how many markers were (at least partly) on the screen.
+    """
+    screen = less.lines()
+    shown = 0
+    for m, offset in offsets.items():
+        cells = marker_cells(expected, top, less.rows - 1, offset, length or len(m))
+        if not cells:
+            continue
+        shown += 1
+        for row, col in cells:
+            assert less.reversed_cells(row)[col], "%s not highlighted at row %d col %d" % (m, row, col)
+            assert screen[row][col] == chr(data[expected[top + row][0] + col])
+    return shown
+
+
+def search_and_check(marker_file, keys, m):
+    """
+    Search, then check the screen and that the marker is shown highlighted.
+      marker_file: from the fixture.
+      keys:        keys that do the search.
+      m:           the marker searched for.
+    """
+    path, data, offsets, _ = marker_file
+    expected = screen_lines(data, COLS)
+    with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys(keys), "less didn't become idle"
+        top, _ = check_screen(less, expected, line_index(expected))
+        assert check_highlighted(less, expected, top, data, {m: offsets[m]}) == 1, "%s isn't on the screen" % m
+        assert less.quit()
+
+
+ALL_MARKERS = list(make_marker_file(random.Random(2))[1])
+
+
+@pytest.mark.parametrize("m", ALL_MARKERS, ids=[m.decode() for m in ALL_MARKERS])
+def test_search_forward(marker_file, m):
+    search_and_check(marker_file, "/" + m.decode() + "\n", m)
+
+
+@pytest.mark.parametrize("m", ALL_MARKERS, ids=[m.decode() for m in ALL_MARKERS])
+def test_search_backward(marker_file, m):
+    search_and_check(marker_file, "G?" + m.decode() + "\n", m)
+
+
+@pytest.mark.xfail(strict=True, reason="search_range reads lines over 256 KiB in pieces, and a match can't span two pieces")
+def test_search_across_piece_boundary(marker_file):
+    path, data, offsets, straddler = marker_file
+    search_and_check((path, data, {straddler: data.index(straddler)}, straddler), "/" + straddler.decode() + "\n", straddler)
+
+
+def test_n_visits_each_line_with_a_match(marker_file):
+    """n goes to each line containing a match, in order, with the right line numbers."""
+    path, data, offsets, _ = marker_file
+    marker_lines = sorted({line_number_at(data, off) for off in offsets.values()})
+    visited = []
+    with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/#M\n")
+        while True:
+            prompt = less.prompt()
+            if prompt is None:
+                break  # "Pattern not found"
+            top, linenum, _ = prompt
+            assert linenum == line_number_at(data, top)
+            visited.append(linenum)
+            assert less.keys("n")
+            assert len(visited) <= len(marker_lines), "too many matches: %s" % visited
+    assert visited == marker_lines[marker_lines.index(visited[0]):]
+
+
+def test_matches_stay_highlighted_while_paging(marker_file):
+    """After a search, every match on every screen is highlighted (prep_hilite covers the screen)."""
+    path, data, offsets, _ = marker_file
+    expected = screen_lines(data, COLS)
+    index = line_index(expected)
+    seen = 0
+    with Less(["-f", "-c", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/#M\n") and less.keys("g")
+        while True:
+            top, eof = check_screen(less, expected, index)
+            seen += check_highlighted(less, expected, top, data, offsets, len("#M"))
+            if eof:
+                break
+            assert less.keys(" ")
+        assert less.quit()
+    assert seen >= len(offsets)
