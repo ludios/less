@@ -1589,7 +1589,8 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	int *chpos;
 	POSITION linepos, oldpos;
 	lbool at_line_start;
-	lbool piece_starts_line = TRUE;
+	lbool cut = FALSE;        /* pos is where we cut a long line into pieces */
+	lbool piece_cut = FALSE;  /* linepos is where we cut a long line into pieces */
 	size_t piece_len = SEARCH_PIECE;
 	int skip_bytes = 0;
 	size_t swidth = (size_t) (sc_width - line_pfx_width()); /*{{type-issue}}*/
@@ -1655,7 +1656,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			 * starting position of that line in linepos.
 			 */
 			linepos = pos;
-			piece_starts_line = at_line_start;
+			piece_cut = cut;
 			pos = forw_raw_line_len(pos, piece_len, &line, &line_len);
 		} else
 		{
@@ -1704,6 +1705,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 					search_type &= ~SRCH_WRAP;
 					linenum = find_linenum(pos);
 					at_line_start = TRUE;
+					cut = FALSE;
 					continue;
 				}
 			}
@@ -1723,9 +1725,10 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			{
 				linenum++;
 			}
+			cut = !at_line_start;
 		} else
 		{
-			piece_starts_line = at_line_start;
+			piece_cut = !at_line_start;
 		}
 
 		/*
@@ -1750,8 +1753,10 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		if (nosearch_header_lines && pos_in_header(linepos))
 			continue;
 		skip_bytes = 0;
-		if (nosearch_header_cols && piece_starts_line)
+		if (nosearch_header_cols && !piece_cut)
+		{
 			skip_bytes = skip_columns(header_cols, &line, &line_len);
+		}
 #if OSC8_LINK
 		if (search_type & SRCH_OSC8)
 		{
@@ -1816,8 +1821,10 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 				{
 					/*
 					 * Found the one match we're looking for.
-					 * Return it.
+					 * Return it, as the start of its line (not of
+					 * the piece of a long line we read it in).
 					 */
+					POSITION line_start = piece_cut ? beginning_of_line(linepos) : linepos;
 #if HILITE_SEARCH
 					if (hilite_search == OPT_ON)
 					{
@@ -1841,9 +1848,6 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 							size_t end_off = ptr_diff(ep[0], cline);
 							shift_visible(linepos + skip_bytes + chpos[start_off], linepos + skip_bytes + chpos[end_off]);
 						}
-						/* Show the whole line, not just the piece we read. */
-						if (!piece_starts_line)
-							linepos = beginning_of_line(linepos);
 					} else if (plastlinepos != NULL)
 					{
 						/*
@@ -1856,15 +1860,15 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 						 */
 						if (ep[0] != NULL)
 						{
-							size_t end_off = ptr_diff(ep[0], cline);
+							size_t end_off = (size_t) (linepos - line_start) + ptr_diff(ep[0], cline);
 							if (end_off >= swidth * sheight / 4) /* heuristic */
-								*plastlinepos = get_lastlinepos(linepos, linepos + chpos[end_off] + skip_bytes, (int) sheight);
+								*plastlinepos = get_lastlinepos(line_start, linepos + skip_bytes + chpos[ptr_diff(ep[0], cline)], (int) sheight);
 						}
 					}
 					free(cline);
 					free(chpos);
 					if (plinepos != NULL)
-						*plinepos = linepos;
+						*plinepos = line_start;
 					return (0);
 				}
 			}
