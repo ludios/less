@@ -400,6 +400,21 @@ static LINENUM forw_line_starts(POSITION spos, POSITION epos, LINENUM maxn, stru
 }
 
 /*
+ * Are we using line numbers in the current file?
+ * In a block device, only if -N shows them: it's seldom text,
+ * and it's often so big that counting its lines to the end,
+ * as -M's prompt does, would take very long.
+ */
+public lbool using_linenums(void)
+{
+	if (ch_getflags() & CH_BLOCKDEV)
+	{
+		return (linenums == OPT_ONPLUS);
+	}
+	return (linenums != OPT_OFF);
+}
+
+/*
  * Find the line number associated with a given position.
  * Return 0 if we can't figure it out.
  */
@@ -413,11 +428,13 @@ public LINENUM find_linenum(POSITION pos)
 	lbool forw;
 	struct delayed_msg dmsg;
 
-	if (!linenums)
+	if (!using_linenums())
+	{
 		/*
 		 * We're not using line numbers.
 		 */
 		return (0);
+	}
 	if (pos == NULL_POSITION)
 		/*
 		 * Caller doesn't know what he's talking about.

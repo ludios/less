@@ -938,6 +938,10 @@ public void ch_init(int f, int flags, ssize_t nread)
 		 */
 		if ((flags & CH_CANSEEK) && !seekable(f))
 			ch_flags &= ~CH_CANSEEK;
+		if (is_blockdev(f))
+		{
+			ch_flags |= CH_BLOCKDEV;
+		}
 		set_filestate(curr_ifile, (void *) thisfile);
 	}
 	if (thisfile->file == -1)

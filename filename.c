@@ -1153,6 +1153,25 @@ public char * bad_file(constant char *filename)
 }
 
 /*
+ * Is a file a block device?
+ *   f: an open file descriptor, or -1 for none.
+ */
+public lbool is_blockdev(int f)
+{
+#if HAVE_STAT && defined(S_ISBLK)
+	less_stat_t statbuf;
+
+	if (f >= 0 && less_fstat(f, &statbuf) >= 0 && S_ISBLK(statbuf.st_mode))
+	{
+		return (TRUE);
+	}
+#else
+	(void) f;
+#endif
+	return (FALSE);
+}
+
+/*
  * Return the size of a file, as cheaply as possible.
  * In Unix, we can stat the file.
  */

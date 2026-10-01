@@ -22,7 +22,6 @@
 
 extern int pr_type;
 extern lbool new_file;
-extern int linenums;
 extern int hshift;
 extern int sc_width;
 extern int sc_height;
@@ -224,12 +223,10 @@ static lbool cond(char c, int where)
 		return (strcmp(get_filename(curr_ifile), "-") != 0);
 	case 'l': /* Line number known? */
 	case 'd': /* Same as l */
-		if (!linenums)
-			return FALSE;
 		return (currline(where) != 0);
 	case 'L': /* Final line number known? */
 	case 'D': /* Final page number known? */
-		return (linenums && ch_length() != NULL_POSITION);
+		return (using_linenums() && ch_length() != NULL_POSITION);
 	case 'm': /* More than one file? */
 #if TAGS
 		return (ntags() ? (ntags() > 1) : (nifile() > 1));

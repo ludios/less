@@ -1355,6 +1355,8 @@ Using line numbers means: the line number will be displayed in the
 verbose (\fB\-M\fP) prompt and in the = command,
 and the v command will pass the current line number to the editor
 (see also the discussion of LESSEDIT in PROMPTS below).
+A block device, which is seldom text and often very large,
+uses line numbers only with \fB\-N\fP.
 .IP "\fB\-N\fP or \fB\-\-LINE\-NUMBERS\fP"
 Causes a line number to be displayed at the beginning of
 each line in the display.
