@@ -10,7 +10,7 @@ from lessdrive import LESS_BIN
 
 PRINTABLE = bytes(range(0x20, 0x7f))
 CONTROLS = bytes([0x00, 0x01, 0x07, 0x0b, 0x1a, 0x1b, 0x1f, 0x7f])
-UTF8 = ["é".encode(), "ü".encode(), "中".encode(), "文".encode(), b"\xff", b"\xc3", b"\xe4\xb8"]
+UTF8 = ["é".encode(), "ü".encode(), "中".encode(), "文".encode(), b"\xff", b"\xf8", b"\xc3", b"\xe4\xb8"]
 
 
 def random_line(rng, length, extra=()):

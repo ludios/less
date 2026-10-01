@@ -1146,11 +1146,13 @@ static int store_string(constant char *s, int a, POSITION pos)
 }
 
 /*
- * Return number of spaces from col to the next tab stop.
+ * Return how many columns a tab takes.
+ *   text_col: the column it starts at, counting from the start of the
+ *             text (not of the screen line, with its prefix).
  */
-static int tab_spaces(int col)
+static int tab_width(int text_col)
 {
-	int to_tab = col - (int) linebuf.pfx_end; /*{{type-issue}}*/
+	int to_tab = text_col;
 
 	if (ntabstops < 2 || to_tab >= tabstops[ntabstops-1])
 		to_tab = tabdefault -
@@ -1164,6 +1166,14 @@ static int tab_spaces(int col)
 		to_tab = tabstops[i+1] - to_tab;
 	}
 	return to_tab;
+}
+
+/*
+ * Return how many columns a tab takes, at a column of the line buffer.
+ */
+static int tab_spaces(int col)
+{
+	return tab_width(col - (int) linebuf.pfx_end); /*{{type-issue}}*/
 }
 
 /*
@@ -1807,7 +1817,8 @@ struct col_pos { int col; POSITION pos; int start_col; };
 /*
  * Return the number of screen columns used to display a char
  * (not part of an ANSI sequence), if it is displayed at column col
- * and follows prev_ch. The result may be negative (for backspace).
+ * (counting from the start of the text, not of the screen line with
+ * its prefix) and follows prev_ch. The result may be negative (for backspace).
  */
 static int char_columns(LWCHAR ch, LWCHAR prev_ch, int col)
 {
@@ -1823,7 +1834,7 @@ static int char_columns(LWCHAR ch, LWCHAR prev_ch, int col)
 	{
 		if (proc_tab == OPT_ONPLUS || (bs_mode == BS_CONTROL && proc_tab == OPT_OFF))
 			return (int) strlen(prchar(ch));
-		return tab_spaces(col);
+		return tab_width(col);
 	}
 	if ((!utf_mode || is_ascii_char(ch)) && control_char(ch))
 		return (int) strlen(prchar(ch));
@@ -1839,7 +1850,7 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 	int col = (saved_col < 0) ? 0 : saved_col;
 	LWCHAR prev_ch = 0;
 	struct ansi_state *pansi = NULL;
-	lbool pending_cr = FALSE;
+	POSITION cr_pos = NULL_POSITION;
 	POSITION chpos = NULL_POSITION; /* An interrupt may stop the loop before it reads a char. */
 	int start_col = col;
 
@@ -1858,11 +1869,17 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 		/*
 		 * pappend_b shows a run of CRs as one ^M, once it sees
 		 * the next char; if the line ends there, they don't show.
+		 * If the ^M holds the column we want, the run's first CR is where it is.
 		 */
-		if (pending_cr && (raw_width > 0 || (ch != '\r' && ch != '\n')))
+		if (cr_pos != NULL_POSITION && (raw_width > 0 || (ch != '\r' && ch != '\n')))
 		{
 			col += (int) strlen(prchar('\r'));
-			pending_cr = FALSE;
+			if (cp->col >= 0 && col > cp->col)
+			{
+				chpos = cr_pos;
+				break;
+			}
+			cr_pos = NULL_POSITION;
 		}
 		start_col = col;
 		if (raw_width > 0)
@@ -1887,7 +1904,10 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 			(void) ansi_step(pansi, ch);
 		} else if (ch == '\r' && (proc_return == OPT_ON || (bs_mode == BS_SPECIAL && proc_return == OPT_OFF)))
 		{
-			pending_cr = TRUE;
+			if (cr_pos == NULL_POSITION)
+			{
+				cr_pos = chpos;
+			}
 		} else
 		{
 			cw = char_columns(ch, prev_ch, col);
@@ -1898,6 +1918,13 @@ static void col_vs_pos(POSITION linepos, mutable struct col_pos *cp, POSITION sa
 			break;
 		if (cp->col >= 0 && col > cp->col && cw > 0) /* found the column we want */
 			break;
+		if (col > INT_MAX / 2)
+		{
+			/* Too far along a very long line to count. */
+			col = start_col = -1;
+			chpos = NULL_POSITION;
+			break;
+		}
 	}
 	if (pansi != NULL)
 		ansi_done(pansi);
