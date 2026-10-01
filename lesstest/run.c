@@ -61,17 +61,30 @@ static void send_char(LessPipeline* pipeline, wchar ch) {
 }
 
 // Read the screen image from the lt_screen in a LessPipeline.
+// Store at most buflen bytes of it in buf (if not NULL), and return how many.
+// The whole image is read even if it doesn't fit, so the next read starts after it.
 static int read_screen(LessPipeline* pipeline, byte* buf, int buflen) {
 	if (verbose) fprintf(stderr, "lt.gen: read screen\n");
 	send_char(pipeline, LESS_DUMP_CHAR);
 	int rn = 0;
-	for (; rn <= buflen; ++rn) {
+	int dropped = 0;
+	for (;;) {
 		byte ch;
 		if (read(pipeline->screen_out, &ch, 1) != 1)
 			break;
 		if (ch == '\n')
 			break;
-		if (buf != NULL) buf[rn] = ch;
+		if (rn < buflen) {
+			if (buf != NULL) {
+				buf[rn] = ch;
+			}
+			++rn;
+		} else {
+			++dropped;
+		}
+	}
+	if (dropped > 0) {
+		fprintf(stderr, "lt: screen image is %d bytes too big\n", dropped);
 	}
 	return rn;
 }
