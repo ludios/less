@@ -104,6 +104,7 @@ public POSITION forw_line_seg(POSITION curr_pos, lbool skipeol, lbool rscroll, l
 	int backchars;
 	POSITION wrap_pos;
 	lbool skipped_leading;
+	lbool skipped_newline;
 
 	if (p_linepos != NULL)
 		*p_linepos = NULL_POSITION;
@@ -218,6 +219,7 @@ get_forw_line:
 	blankline = (c == '\n' || c == '\r');
 	wrap_pos = NULL_POSITION;
 	skipped_leading = FALSE;
+	skipped_newline = FALSE;
 
 	/*
 	 * Read each character in the line and append to the line buffer.
@@ -298,7 +300,10 @@ get_forw_line:
 						if (c == '\r')
 							c = ch_forw_get(); /* {{ what if c == EOI? }} */
 						if (c == '\n')
+						{
 							new_pos = ch_tell();
+							skipped_newline = TRUE;
+						}
 					} else if (wrap_pos == NULL_POSITION)
 						new_pos = ch_tell() - backchars;
 					else
@@ -370,8 +375,11 @@ get_forw_line:
 		*p_linepos = curr_pos;
 	if (p_newline != NULL)
 		*p_newline = endline;
-	/* An interrupt may have cut short the search for base_pos. */
-	set_line_contig_pos((endline || ABORT_SIGS()) ? NULL_POSITION : new_pos);
+	/*
+	 * The next screen line continues this line, unless we've skipped
+	 * the newline, or an interrupt may have cut short the search for base_pos.
+	 */
+	set_line_contig_pos((endline || skipped_newline || ABORT_SIGS()) ? NULL_POSITION : new_pos);
 	contig_base_pos = base_pos;
 	return (new_pos);
 }

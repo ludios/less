@@ -84,3 +84,14 @@ def test_total_lines(files, name):
         assert m is not None, less.lines()[-1]
         assert int(m.group(1)) == len(line_starts(data))
         assert less.quit()
+
+
+def test_wordwrap_line_numbers_after_skipped_space(tmp_path):
+    """With --wordwrap, a space that doesn't fit is dropped along with the newline after it; the next line keeps its own number."""
+    path = tmp_path / "trailing_space"
+    width = 80 - 8  # The -N prefix takes 8 columns.
+    path.write_bytes(b"a" * width + b" \nsecond line\n" + b"b" * width + b"  \r\nfourth\n")
+    with Less(["-c", "-N", "--wordwrap", str(path)], rows=10, cols=80) as less:
+        numbers = [line.split()[0] for line in less.lines()[:4]]
+        assert numbers == ["1", "2", "3", "4"], less.lines()[:4]
+        assert less.quit()
