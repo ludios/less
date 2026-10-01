@@ -420,7 +420,13 @@ static void protochar(char c, int where)
 			ap_int(percentage(linenum, last_linenum));
 		break;
 	case 'Q': /* Percent shifted horizontally */
-		ap_int(percentage(hshift + sc_width, pr_longest_line()));
+		if (pr_longest_line() <= 0)
+		{
+			ap_quest();
+		} else
+		{
+			ap_int(percentage(hshift + sc_width, pr_longest_line()));
+		}
 		break;
 	case 's': /* Size of file */
 	case 'B':
