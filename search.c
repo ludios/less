@@ -2350,6 +2350,16 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 		return;
 
 	/*
+	 * Within a very long line, most calls are for a screen line we've
+	 * already prepared; don't scan back to the start of the line
+	 * just to find that out.
+	 */
+	if (maxlines >= 0 && epos == NULL_POSITION &&
+	    prep_startpos != NULL_POSITION && spos >= prep_startpos &&
+	    (prep_endpos == NULL_POSITION || prep_endpos - spos >= SEARCH_PIECE))
+		return;
+
+	/*
 	 * Make sure our prep region always starts at the beginning of
 	 * a line, or of one of the pieces search_range reads a very long
 	 * line in. (search_range takes care of the end boundary below.)

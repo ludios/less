@@ -364,9 +364,18 @@ public void prewind(lbool contig)
 	line_mark_attr = 0;
 	line_pos = NULL_POSITION;
 	xbuf_reset(&last_ansi);
-	for (ax = 0;  ax < NUM_LAST_ANSIS;  ax++)
-		xbuf_reset(&last_ansis[ax]);
-	curr_last_ansi = 0;
+	if (!contig)
+	{
+		/*
+		 * A contiguous line goes on with the colors of the one before,
+		 * which resend_last_ansi may need at the end of a highlight.
+		 */
+		for (ax = 0;  ax < NUM_LAST_ANSIS;  ax++)
+		{
+			xbuf_reset(&last_ansis[ax]);
+		}
+		curr_last_ansi = 0;
+	}
 }
 
 /*
@@ -1987,7 +1996,10 @@ public POSITION forw_raw_line_len(POSITION curr_pos, size_t read_len, constant c
 		(c = ch_forw_get()) == EOI)
 		return (NULL_POSITION);
 
-	set_line_contig_pos(NULL_POSITION);
+	if (linep != NULL)
+	{
+		set_line_contig_pos(NULL_POSITION); /* We're about to change linebuf. */
+	}
 	n = 0;
 	for (;;)
 	{
@@ -2055,9 +2067,12 @@ public POSITION back_raw_line_len(POSITION curr_pos, size_t read_len, constant c
 		ch_seek(curr_pos-1))
 		return (NULL_POSITION);
 
-	set_line_contig_pos(NULL_POSITION);
-	n = size_linebuf;
-	linebuf.buf[--n] = '\0';
+	n = size_linebuf - 1;
+	if (linep != NULL)
+	{
+		set_line_contig_pos(NULL_POSITION); /* We're about to change linebuf. */
+		linebuf.buf[n] = '\0';
+	}
 	len = 0;
 	/*
 	 * Look at the byte before curr_pos (if any; curr_pos may be one

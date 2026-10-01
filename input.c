@@ -19,6 +19,7 @@
 
 #include "less.h"
 
+extern int sigs;
 extern int squeeze;
 extern int hshift;
 extern int quit_if_one_screen;
@@ -33,6 +34,13 @@ extern POSITION end_attnpos;
 extern int hilite_search;
 extern int show_attn;
 #endif
+
+/*
+ * The start of the line containing the position after the screen line
+ * forw_line_seg last read (see set_line_contig_pos), so that reading the
+ * next screen line needn't step back through a long line to find it.
+ */
+static POSITION contig_base_pos = NULL_POSITION;
 
 /*
  * Set the status column.
@@ -128,20 +136,29 @@ get_forw_line:
 	}
 
 	/*
-	 * Step back to the beginning of the line.
+	 * Step back to the beginning of the line,
+	 * unless we've just read the previous part of this line.
 	 */
-	base_pos = curr_pos;
-	for (;;)
+	if (is_line_contig_pos(curr_pos))
 	{
-		c = ch_back_get();
-		if (c == EOI)
-			break;
-		if (c == '\n')
+		base_pos = contig_base_pos;
+	} else
+	{
+		base_pos = curr_pos;
+		for (;;)
 		{
-			(void) ch_forw_get();
-			break;
+			c = ch_back_get();
+			if (c == EOI)
+			{
+				break;
+			}
+			if (c == '\n')
+			{
+				(void) ch_forw_get();
+				break;
+			}
+			--base_pos;
 		}
-		--base_pos;
 	}
 
 	/*
@@ -353,7 +370,9 @@ get_forw_line:
 		*p_linepos = curr_pos;
 	if (p_newline != NULL)
 		*p_newline = endline;
-	set_line_contig_pos(endline ? NULL_POSITION : new_pos);
+	/* An interrupt may have cut short the search for base_pos. */
+	set_line_contig_pos((endline || ABORT_SIGS()) ? NULL_POSITION : new_pos);
+	contig_base_pos = base_pos;
 	return (new_pos);
 }
 
