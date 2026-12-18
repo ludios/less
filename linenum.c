@@ -275,11 +275,13 @@ static void delayed_msg(struct delayed_msg *dmsg)
 
 static void abort_delayed_msg(struct delayed_msg *dmsg)
 {
-	if (dmsg->dmtype == DM_LINENUM)
+	if (dmsg->dmtype == DM_LINENUM && dmsg->message == NULL)
 	{
 		/*
 		 * Turn off line numbers because the user has interrupted
-		 * a lengthy line number calculation.
+		 * a lengthy line number calculation: one whose message
+		 * has appeared.  An interrupt before that was probably
+		 * meant for something else, such as a search.
 		 */
 		if (linenums == OPT_ONPLUS)
 		{

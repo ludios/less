@@ -3,6 +3,9 @@ Long operations on huge lines (a sparse file of NULs, a pipe of NULs):
 ^C must stop them promptly and leave less usable, and less must not use
 much memory doing them.
 """
+import os
+import time
+
 import pytest
 
 from lessdrive import MAX_RSS_KB, PROMPT, Less
@@ -52,6 +55,20 @@ def test_interrupt_line_number_scan(huge_nul):
         assert less.wait_for_text("Line numbers turned off", timeout=2)
         assert less.peak_rss_kb() < MAX_RSS_KB
         assert less.keys("q", timeout=2)  # Dismiss the message.
+        assert less.quit(), "q didn't quit"
+
+
+def test_interrupt_before_line_number_message_keeps_line_numbers(tmp_path):
+    """With -N, ^C during a line number scan that hasn't shown its message yet (as when the ^C was meant for a search) leaves line numbers on."""
+    path = tmp_path / "many_lines"
+    path.write_bytes((b"x" * 99 + b"\n") * 2000000)
+    with Less(["-N", str(path)], rows=24, cols=80) as less:
+        os.write(less.fd, b"G")
+        time.sleep(0.05)
+        less.interrupt()
+        assert less.wait_idle(timeout=5), "still busy 5 s after ^C"
+        assert not any("Line numbers turned off" in line for line in less.lines()), less.lines()[-1]
+        assert less.dismiss_messages()
         assert less.quit(), "q didn't quit"
 
 
