@@ -67,11 +67,12 @@ static struct linenum_info *spare;      /* We always keep one spare entry */
 public lbool scanning_eof = FALSE;
 
 /*
- * The end of the file and its line number, which -M's prompt asks for
- * every time.  add_lnum won't cache the end of a last line that doesn't
- * end with a newline (if the file grew, it would be the middle of that
- * line), so it's kept here, and used only while the file is still
- * eof_pos long.
+ * The end of the file and its line number (one more than the last
+ * line's, if that line doesn't end with a newline), which -M's prompt
+ * asks for every time.  add_lnum won't cache the end of a last line
+ * that doesn't end with a newline (if the file grew, it would be the
+ * middle of that line), so it's kept here, and used only while the
+ * file is still eof_pos long.
  */
 static POSITION eof_pos = NULL_POSITION;
 static LINENUM eof_linenum;
@@ -148,7 +149,14 @@ public void add_lnum(LINENUM linenum, POSITION pos)
 	 * would become the middle of a line if the file grows.
 	 */
 	if (pos > ch_zero() && (ch_seek(pos-1) || ch_forw_get() != '\n'))
+	{
+		if (pos == ch_length())
+		{
+			eof_pos = pos;
+			eof_linenum = linenum;
+		}
 		return;
+	}
 
 	/*
 	 * Find the proper place in the list for the new one.
@@ -458,11 +466,13 @@ public LINENUM find_linenum(POSITION pos)
 	if (p->pos == pos)
 		/* Found it exactly. */
 		return (p->line);
-	if (p != &anchor && p->prev->line + 1 == p->line)
+	if ((p != &anchor && p->prev->line + 1 == p->line) ||
+	    (p == &anchor && pos < eof_pos && eof_pos == ch_length() && p->prev->line + 1 == eof_linenum))
 	{
 		/*
-		 * The entries on either side are consecutive lines,
-		 * so pos is within the earlier one.  This saves rescanning
+		 * The line starts on either side (the later one may be
+		 * the end of the file) are consecutive lines, so pos is
+		 * within the earlier one.  This saves rescanning
 		 * a very long line for every position within it.
 		 */
 		return (p->prev->line);

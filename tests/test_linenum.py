@@ -95,3 +95,13 @@ def test_wordwrap_line_numbers_after_skipped_space(tmp_path):
         numbers = [line.split()[0] for line in less.lines()[:4]]
         assert numbers == ["1", "2", "3", "4"], less.lines()[:4]
         assert less.quit()
+
+
+def test_line_numbers_within_long_last_line_without_newline(tmp_path):
+    """With -N, less shows a match far into a long last line that lacks a final newline without counting that line again for each screen line."""
+    path = tmp_path / "long_last_line"
+    path.write_bytes(b"first\n" + b"a" * 300000 + b"b" + b"a" * 300000)
+    with Less(["-N", str(path)], rows=24, cols=80) as less:
+        assert less.keys("/b\n", timeout=10), "still busy after 10 s"
+        assert any("b" in line for line in less.lines()[:-1])
+        assert less.quit()
