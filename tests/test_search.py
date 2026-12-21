@@ -246,25 +246,55 @@ def test_caret_matches_only_at_line_starts(marker_file):
     assert visited == want
 
 
+FOO_AT_CUT = b"-" * (PIECE - 3) + b"foo"
+
+
 @pytest.mark.parametrize("eol", [b"\n", b"\r\n", b""], ids=["lf", "crlf", "eof"])
 @pytest.mark.parametrize("keys", ["/foo$\n", "G?foo$\n"], ids=["forward", "back"])
 def test_dollar_matches_only_at_line_ends(tmp_path, keys, eol):
     """
-    $ doesn't match where search_range cuts a long line into pieces, but does
-    where a line ends exactly there.  Each cut (from the start going forward,
-    or from the end going back) comes just after a foo.
+    $ doesn't match where search_range cuts a long line into pieces (from its
+    start going forward, or from its end, including a CR, going back), but
+    does where the line ends, even if it ends exactly at a cut.
     """
     path = tmp_path / "cuts"
-    foo_at_cut = b"-" * (PIECE - 3) + b"foo"
-    for text, matches in [(foo_at_cut + b"-" * PIECE, False), (foo_at_cut, True), (foo_at_cut * 2, True)]:
-        path.write_bytes(b"first\n" + text + eol)
+    tail = b"-" * (PIECE - eol.count(b"\r"))
+    for text, matches in [(FOO_AT_CUT + tail, False), (FOO_AT_CUT, True), (FOO_AT_CUT * 2, True)]:
+        data = b"first\n" + text + eol
+        path.write_bytes(data)
+        expected = screen_lines(data, COLS)
         with Less(["-f", "-c", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
             assert less.keys(keys)
             assert less.wait_for_text("Pattern not found", timeout=0.5) != matches
+            assert less.dismiss_messages()
             if matches:
-                last = max(row for row in range(ROWS - 1) if "foo" in less.lines()[row])
-                assert less.reversed_cells(last)[less.lines()[last].index("foo")]
-            assert less.dismiss_messages() and less.quit()
+                top, _ = check_screen(less, expected, line_index(expected))
+                cells = marker_cells(expected, top, ROWS - 1, len(b"first\n" + text) - 3, 3)
+                assert cells and all(less.reversed_cells(row)[col] for row, col in cells)
+            assert less.quit()
+
+
+@pytest.mark.parametrize("before_cut", [0, 2], ids=["after_cut", "split_by_cut"])
+def test_dollar_ignores_a_color_sequence_at_a_cut(tmp_path, before_cut):
+    """With -R, $ matches before a color sequence that ends a line, as in a short line, wherever the line is cut."""
+    path = tmp_path / "color"
+    path.write_bytes(b"first\n" + FOO_AT_CUT[before_cut:] + b"\x1b[0m\nlast\n")
+    with Less(["-f", "-c", "-R", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/foo$\n")
+        assert less.prompt() is not None, less.lines()[-1]
+        assert less.quit()
+
+
+def test_dollar_highlights_only_at_line_ends(tmp_path):
+    """In a piece with another match, foo at the cut isn't highlighted for foo$."""
+    path = tmp_path / "hit"
+    path.write_bytes(b"first\n" + b"-" * (PIECE - 9) + b"hit---foo" + b"-" * PIECE + b"\n")
+    with Less(["-f", "-c", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/hit|foo$\n")
+        row = next(r for r, text in enumerate(less.lines()) if "hit---foo" in text)
+        col = less.lines()[row].index("hit---foo")
+        assert less.reversed_cells(row)[col:col + 9] == [True] * 3 + [False] * 6
+        assert less.quit()
 
 
 @pytest.mark.parametrize("k", [2, 4, 5, 6])

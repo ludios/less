@@ -1586,23 +1586,43 @@ static lbool is_line_start(POSITION pos)
 }
 
 /*
- * Does the text of a line end at pos?
- * (It does if only the CRs and newline which end the line follow,
- * or nothing does.)
+ * Does a line end where a piece cut from it does, as far as a search can tell?
+ * It does if what's left of the line converts to nothing (e.g. a CR, or an
+ * ANSI sequence with -R).  To see that even if the cut splits a sequence,
+ * reread the line from the piece's last char: that must convert to only that char.
+ *   chpos:     where in the file each byte of the converted piece comes from,
+ *              counting from text_pos (from cvt_text).
+ *   line_len:  length of the converted piece.
+ *   text_pos:  where the text of the piece starts in the file.
+ *   end_pos:   where the piece ends in the file.
+ *   cvt_ops:   how the piece was converted.
  */
-static lbool is_line_end(POSITION pos)
+static lbool piece_ends_line(constant int *chpos, size_t line_len, POSITION text_pos, POSITION end_pos, int cvt_ops)
 {
-	int c;
+	POSITION last_pos = (line_len > 0) ? text_pos + chpos[line_len-1] : end_pos;
+	size_t max_len = (size_t) (end_pos - last_pos) + 1024; /* room for a few sequences after the cut */
+	size_t last_len = 0; /* length of the piece's last char, converted */
+	size_t rest_len;
+	constant char *rest;
+	char *crest;
 
-	if (ch_seek(pos))
+	while (last_len < line_len && chpos[line_len-1-last_len] == chpos[line_len-1])
 	{
-		return (TRUE);
+		last_len++;
 	}
-	do
+	if (forw_raw_line_len(last_pos, max_len, &rest, &rest_len) == NULL_POSITION)
 	{
-		c = ch_forw_get();
-	} while (c == '\r');
-	return (c == '\n' || c == EOI);
+		/* We're at the end of the file (or can't read on). */
+		return (!ABORT_SIGS());
+	}
+	if (rest_len >= max_len || ABORT_SIGS())
+	{
+		return (FALSE);
+	}
+	crest = (char *) ecalloc(1, cvt_length(rest_len, cvt_ops));
+	cvt_text(crest, rest, NULL, &rest_len, cvt_ops);
+	free(crest);
+	return (rest_len == last_len);
 }
 
 /*
@@ -1622,10 +1642,11 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	size_t cvt_len;
 	int *chpos;
 	POSITION linepos, oldpos;
+	POSITION end_pos;         /* where the piece ends */
 	lbool at_line_start;
 	lbool cut = FALSE;        /* pos is where we cut a long line into pieces */
 	lbool piece_cut = FALSE;  /* linepos is where we cut a long line into pieces */
-	lbool end_cut = FALSE;    /* the piece stops before the end of its line */
+	lbool end_cut = FALSE;    /* end_pos is where we cut a long line into pieces */
 	lbool line_counted = FALSE; /* we've counted a match in this piece's line */
 	size_t piece_len = SEARCH_PIECE;
 	int skip_bytes = 0;
@@ -1708,13 +1729,15 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 				line_counted = FALSE;
 			}
 			pos = forw_raw_line_len(pos, piece_len, &line, &line_len);
+			end_pos = pos;
 		} else
 		{
 			/*
 			 * Read the previous line and save the
 			 * starting position of that line in linepos.
 			 */
-			end_cut = !at_line_start && !is_line_end(pos);
+			end_pos = pos;
+			end_cut = piece_cut;
 			if (at_line_start)
 			{
 				line_counted = FALSE;
@@ -1780,8 +1803,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			{
 				linenum++;
 			}
-			cut = !at_line_start;
-			end_cut = !at_line_start && !is_line_end(pos);
+			cut = end_cut = !at_line_start;
 		} else
 		{
 			piece_cut = !at_line_start;
@@ -1858,9 +1880,25 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		 */
 		if (prev_pattern(&search_info))
 		{
-			/* A piece we cut from a long line may not start a line, for ^, or end one, for $. */
+			/* A piece we cut from a long line doesn't start a line, for ^. */
 			line_match = match_pattern(info_compiled(&search_info), search_info.text,
-				cline, line_len, 0, sp, ep, NSP, piece_cut, end_cut, search_type);
+				cline, line_len, 0, sp, ep, NSP, piece_cut, FALSE, search_type);
+			if (line_match && end_cut)
+			{
+				/*
+				 * Nor does it end one, for $, unless only ignored bytes follow.
+				 * Look at what follows only if the match depends on it: reading
+				 * on may mean waiting for more input.
+				 */
+				line_match = match_pattern(info_compiled(&search_info), search_info.text,
+					cline, line_len, 0, sp, ep, NSP, piece_cut, TRUE, search_type);
+				if (!line_match && piece_ends_line(chpos, line_len, linepos + skip_bytes, end_pos, cvt_ops))
+				{
+					end_cut = FALSE;
+					line_match = match_pattern(info_compiled(&search_info), search_info.text,
+						cline, line_len, 0, sp, ep, NSP, piece_cut, FALSE, search_type);
+				}
+			}
 			if (line_match)
 			{
 				/*
