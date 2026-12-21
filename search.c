@@ -1063,7 +1063,7 @@ static void create_hilites(POSITION linepos, constant char *line, constant char 
  * the current pattern.
  * sp,ep delimit the first match already found.
  */
-static void hilite_line(POSITION linepos, constant char *line, size_t line_len, int *chpos, constant char **sp, constant char **ep, int nsp)
+static void hilite_line(POSITION linepos, constant char *line, size_t line_len, int *chpos, constant char **sp, constant char **ep, int nsp, int noteol)
 {
 	size_t line_off = 0;
 
@@ -1078,6 +1078,7 @@ static void hilite_line(POSITION linepos, constant char *line, size_t line_len, 
 	 *    (currently POSIX, PCRE and V8-with-regexec2). }}
 	 * sp[i] and ep[i] for i>0 delimit subpattern matches.
 	 * Color each of them with its unique color.
+	 * noteol is as for match_pattern.
 	 */
 	do {
 		constant char *lep = sp[0];
@@ -1115,7 +1116,7 @@ static void hilite_line(POSITION linepos, constant char *line, size_t line_len, 
 		} else /* end of line */
 			break;
 	} while (match_pattern(info_compiled(&search_info), search_info.text,
-			line, line_len, line_off, sp, ep, nsp, 1,
+			line, line_len, line_off, sp, ep, nsp, 1, noteol,
 			search_info.search_type & ~SRCH_SUBSEARCH_ALL));
 
 }
@@ -1258,7 +1259,7 @@ static lbool matches_filters(POSITION pos, char *cline, size_t line_len, int *ch
 	for (filter = filter_infos; filter != NULL; filter = filter->next)
 	{
 		lbool line_filter = match_pattern(info_compiled(filter), filter->text,
-			cline, line_len, 0, sp, ep, nsp, 0, filter->search_type);
+			cline, line_len, 0, sp, ep, nsp, 0, 0, filter->search_type);
 		if (line_filter)
 		{
 			struct hilite hl;
@@ -1585,6 +1586,26 @@ static lbool is_line_start(POSITION pos)
 }
 
 /*
+ * Does the text of a line end at pos?
+ * (It does if only the CRs and newline which end the line follow,
+ * or nothing does.)
+ */
+static lbool is_line_end(POSITION pos)
+{
+	int c;
+
+	if (ch_seek(pos))
+	{
+		return (TRUE);
+	}
+	do
+	{
+		c = ch_forw_get();
+	} while (c == '\r');
+	return (c == '\n' || c == EOI);
+}
+
+/*
  * Search a subset of the file, specified by start/end position.
  */
 static int search_range(POSITION pos, POSITION endpos, int search_type, int matches, int maxlines, POSITION *plinepos, POSITION *pendpos, POSITION *plastlinepos)
@@ -1604,6 +1625,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	lbool at_line_start;
 	lbool cut = FALSE;        /* pos is where we cut a long line into pieces */
 	lbool piece_cut = FALSE;  /* linepos is where we cut a long line into pieces */
+	lbool end_cut = FALSE;    /* the piece stops before the end of its line */
 	lbool line_counted = FALSE; /* we've counted a match in this piece's line */
 	size_t piece_len = SEARCH_PIECE;
 	int skip_bytes = 0;
@@ -1692,6 +1714,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			 * Read the previous line and save the
 			 * starting position of that line in linepos.
 			 */
+			end_cut = !at_line_start && !is_line_end(pos);
 			if (at_line_start)
 			{
 				line_counted = FALSE;
@@ -1758,6 +1781,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 				linenum++;
 			}
 			cut = !at_line_start;
+			end_cut = !at_line_start && !is_line_end(pos);
 		} else
 		{
 			piece_cut = !at_line_start;
@@ -1834,9 +1858,9 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		 */
 		if (prev_pattern(&search_info))
 		{
-			/* A piece we cut from a long line doesn't start a line, for ^. */
+			/* A piece we cut from a long line may not start a line, for ^, or end one, for $. */
 			line_match = match_pattern(info_compiled(&search_info), search_info.text,
-				cline, line_len, 0, sp, ep, NSP, piece_cut, search_type);
+				cline, line_len, 0, sp, ep, NSP, piece_cut, end_cut, search_type);
 			if (line_match)
 			{
 				/*
@@ -1850,7 +1874,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 					 * Just add the matches in this line to the 
 					 * hilite list and keep searching.
 					 */
-					hilite_line(linepos + skip_bytes, cline, line_len, chpos, sp, ep, NSP);
+					hilite_line(linepos + skip_bytes, cline, line_len, chpos, sp, ep, NSP, end_cut);
 #endif
 				} else if (!line_counted && --matches <= 0)
 				{
@@ -1869,7 +1893,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 						 * the matches in this one line.
 						 */
 						clr_hilite();
-						hilite_line(linepos + skip_bytes, cline, line_len, chpos, sp, ep, NSP);
+						hilite_line(linepos + skip_bytes, cline, line_len, chpos, sp, ep, NSP, end_cut);
 					}
 #endif
 					if (chop_line())

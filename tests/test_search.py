@@ -232,6 +232,27 @@ def test_caret_matches_only_at_line_starts(marker_file):
     assert visited == want
 
 
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n", b""], ids=["lf", "crlf", "eof"])
+@pytest.mark.parametrize("keys", ["/foo$\n", "G?foo$\n"], ids=["forward", "back"])
+def test_dollar_matches_only_at_line_ends(tmp_path, keys, eol):
+    """
+    $ doesn't match where search_range cuts a long line into pieces, but does
+    where a line ends exactly there.  Each cut (from the start going forward,
+    or from the end going back) comes just after a foo.
+    """
+    path = tmp_path / "cuts"
+    foo_at_cut = b"-" * (PIECE - 3) + b"foo"
+    for text, matches in [(foo_at_cut + b"-" * PIECE, False), (foo_at_cut, True), (foo_at_cut * 2, True)]:
+        path.write_bytes(b"first\n" + text + eol)
+        with Less(["-f", "-c", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
+            assert less.keys(keys)
+            assert less.wait_for_text("Pattern not found", timeout=0.5) != matches
+            if matches:
+                last = max(row for row in range(ROWS - 1) if "foo" in less.lines()[row])
+                assert less.reversed_cells(last)[less.lines()[last].index("foo")]
+            assert less.dismiss_messages() and less.quit()
+
+
 @pytest.mark.parametrize("k", [2, 4, 5, 6])
 def test_nth_match_counts_lines(marker_file, k):
     """k/#M goes to the k-th line with a match, however many pieces of a long line match."""

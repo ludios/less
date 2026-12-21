@@ -299,8 +299,11 @@ static int match(constant char *pattern, size_t pattern_len, constant char *buf,
  * Set sp[0] and ep[0] to the start and end of the matched string.
  * Set sp[i] and ep[i] to the start and end of the i-th matched subpattern.
  * Subpatterns are defined by parentheses in the regex language.
+ *   notbol: the text doesn't start at the beginning of a line, so ^ shouldn't match there.
+ *   noteol: the text doesn't stop at the end of a line, so $ shouldn't match there.
+ * {{ Only the GNU, POSIX, PCRE and PCRE2 libraries support noteol. }}
  */
-static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t aline_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int search_type)
+static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t aline_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, int search_type)
 {
 	int matched;
 	int line_len = (int) aline_len; /*{{type-issue}}*/
@@ -316,6 +319,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		struct re_registers search_regs;
 		pattern->not_bol = notbol;
+		pattern->not_eol = noteol;
 		pattern->regs_allocated = REGS_UNALLOCATED;
 		matched = re_search(pattern, line, line_len, line_off, line_len - line_off, &search_regs) >= 0;
 		if (matched)
@@ -329,7 +333,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		#define RM_COUNT (NUM_SEARCH_COLORS+2)
 		regmatch_t rm[RM_COUNT];
-		int flags = (notbol) ? REG_NOTBOL : 0;
+		int flags = ((notbol) ? REG_NOTBOL : 0) | ((noteol) ? REG_NOTEOL : 0);
 #ifdef REG_STARTEND
 		flags |= REG_STARTEND;
 		rm[0].rm_so = line_off;
@@ -365,7 +369,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		#define OVECTOR_COUNT ((3*NUM_SEARCH_COLORS)+3)
 		int ovector[OVECTOR_COUNT];
-		int flags = (notbol) ? PCRE_NOTBOL : 0;
+		int flags = ((notbol) ? PCRE_NOTBOL : 0) | ((noteol) ? PCRE_NOTEOL : 0);
 		int i;
 		int ecount;
 		int mcount = pcre_exec(pattern, NULL, line, line_len,
@@ -396,7 +400,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 #endif
 #if HAVE_PCRE2
 	{
-		int flags = (notbol) ? PCRE2_NOTBOL : 0;
+		int flags = ((notbol) ? PCRE2_NOTBOL : 0) | ((noteol) ? PCRE2_NOTEOL : 0);
 		pcre2_match_data *md = pcre2_match_data_create_from_pattern(pattern, NULL);
 		int mcount = pcre2_match(pattern, (PCRE2_SPTR)line, line_len,
 			line_off, flags, md, NULL);
@@ -473,14 +477,14 @@ static lbool subsearch_ok(constant char **sp, constant char **ep, int *subsearch
 	return FALSE;
 }
 
-public lbool match_pattern(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t line_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int search_type)
+public lbool match_pattern(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t line_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, int search_type)
 {
 	int subsearch = search_type & SRCH_SUBSEARCH_ALL;
 	lbool matched;
 	for (;;)
 	{
 		size_t mend;
-		matched = match_pattern1(pattern, tpattern, line, line_len, line_off, sp, ep, nsp, notbol, search_type);
+		matched = match_pattern1(pattern, tpattern, line, line_len, line_off, sp, ep, nsp, notbol, noteol, search_type);
 		if (!matched || subsearch_ok(sp, ep, &subsearch))
 			break;
 		/* We have a match, but it does not satisfy all SUBSEARCH conditions.
