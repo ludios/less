@@ -112,8 +112,12 @@ class Less:
         self.stream.feed(data)
         return bool(data)
 
-    def cpu_ticks(self):
-        """Return the CPU time (in clock ticks) less has used, or None if it has exited."""
+    def _stat(self):
+        """
+        Return (state, CPU time used in clock ticks) of the less process,
+        or None if it has exited.  The state is a letter from /proc/PID/stat:
+        S if it's waiting for something, R if it's running or waiting for a CPU.
+        """
         try:
             with open(f"/proc/{self._pid()}/stat") as f:
                 fields = f.read().rsplit(")", 1)[1].split()
@@ -121,21 +125,27 @@ class Less:
             return None
         if fields[0] == "Z":
             return None
-        return int(fields[11]) + int(fields[12])
+        return fields[0], int(fields[11]) + int(fields[12])
+
+    def cpu_ticks(self):
+        """Return the CPU time (in clock ticks) less has used, or None if it has exited."""
+        stat = self._stat()
+        return None if stat is None else stat[1]
 
     def wait_idle(self, quiet=0.1, timeout=60):
         """
-        Wait until less has stopped producing output and using CPU.
+        Wait until less has stopped producing output, using CPU, and
+        waiting for its turn on a busy machine's CPUs.
           quiet:   how long (seconds) it must be quiet.
           timeout: give up after this long (seconds).
         Returns whether less became idle (False if it's still busy, or exited).
         """
         deadline = time.time() + timeout
         while time.time() < deadline:
-            ticks = self.cpu_ticks()
-            if ticks is None:
+            stat = self._stat()
+            if stat is None:
                 return False
-            if not self._pump(quiet) and self.cpu_ticks() == ticks:
+            if not self._pump(quiet) and stat[0] == "S" and self._stat() == stat:
                 return True
         return False
 
