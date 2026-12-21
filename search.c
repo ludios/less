@@ -2411,6 +2411,8 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 	POSITION max_epos;
 	POSITION line_start;
 	size_t piece_len = is_filtering() ? size_t_null : SEARCH_PIECE;
+	/* Does less show a line as one screen line?  (With -r, the terminal wraps it.) */
+	lbool one_row = chop_line() || hshift > 0 || ctldisp == OPT_ON;
 	lbool ends_line;
 	int nreads;
 	int result;
@@ -2438,7 +2440,7 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 		}
 		ends_line = is_line_start(prep_endpos);
 		if (maxlines >= 0 && epos == NULL_POSITION && spos < prep_endpos &&
-		    (ends_line || (!chop_line() && prep_endpos - spos >= SEARCH_PIECE)))
+		    (ends_line || (!one_row && prep_endpos - spos >= SEARCH_PIECE)))
 		{
 			return;
 		}
@@ -2451,7 +2453,7 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 		 * line in. (search_range takes care of the end boundary below.)
 		 */
 		line_start = back_raw_line(spos+1, NULL, NULL);
-		if (line_start != NULL_POSITION && piece_len != size_t_null && spos > line_start && !chop_line())
+		if (line_start != NULL_POSITION && piece_len != size_t_null && spos > line_start && !one_row)
 		{
 			spos = line_start + ((spos - line_start) / SEARCH_PIECE) * SEARCH_PIECE;
 			/* A screen line within a long line may run on into the next piece. */
@@ -2465,7 +2467,7 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 	/*
 	 * If we're limited to a max number of lines, figure out the
 	 * file position we should stop at.
-	 * With -S, a screen line shows all of a line (shifted), so prepare all of it.
+	 * If a line is shown as one screen line, that may show any part of it, so prepare all of it.
 	 */
 	if (maxlines < 0)
 	{
@@ -2475,7 +2477,7 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 		max_epos = spos;
 		for (i = 0;  i < nreads;  i++)
 		{
-			max_epos = forw_raw_line_len(max_epos, chop_line() ? size_t_null : piece_len, NULL, NULL);
+			max_epos = forw_raw_line_len(max_epos, one_row ? size_t_null : piece_len, NULL, NULL);
 		}
 	}
 	if (epos == NULL_POSITION || (max_epos != NULL_POSITION && epos > max_epos))

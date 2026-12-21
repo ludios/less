@@ -207,13 +207,17 @@ SHORT_LINES = b"".join(b"line %d\n" % i for i in range(60))
     (b"-" * (PIECE + 100) + b"#MARK" + b"-" * 300, ["G"] + ["10k"] * 5 + ["7k"]),
     (b"-" * 60 + b"#MARK" + b"-" * 2 * PIECE, ["3\x1b)", "10j", "10k"]),
     (b"#MARK" + b"x\b" * PIECE + b"end", ["G"] + ["10k"] * 5 + ["7k"]),
-], ids=["wrapped", "shifted", "backspaces"])
+    (b"-" * 2 * PIECE + b"#MARK--", ["G", "61g", "\x1b}", "r"]),
+    (b"-" * PIECE + b"#MARK--", ["-r\n", "g", "61g"]),
+], ids=["wrapped", "shifted", "backspaces", "shifted_far", "raw"])
 def test_match_in_a_long_line_stays_highlighted(tmp_path, line, keys):
     """
     A match is still highlighted after scrolling away and back:
-      wrapped:    in a screen line in the second piece of its line.
-      shifted:    in the first piece of a line shifted right (not with -S).
-      backspaces: at the start of a screen line which holds several pieces.
+      wrapped:     in a screen line in the second piece of its line.
+      shifted:     in the first piece of a line shifted right (not with -S).
+      backspaces:  at the start of a screen line which holds several pieces.
+      shifted_far: in the last piece of a line shifted right (not with -S).
+      raw:         in the second piece of a line shown with -r.
     """
     path = tmp_path / "long"
     path.write_bytes(SHORT_LINES + line + b"\n" + SHORT_LINES)
