@@ -200,22 +200,32 @@ def test_matches_stay_highlighted_while_paging(marker_file):
     assert seen >= len(offsets)
 
 
-def test_matches_are_highlighted_when_paging_back(marker_file):
-    """Paging back from the end into a long line, matches several pieces into it are highlighted (prep_hilite_back)."""
-    path, data, offsets, _ = marker_file
-    expected = screen_lines(data, COLS)
-    index = line_index(expected)
-    first = offsets[b"#M0007#"]  # Just before the last piece of the long line.
-    seen = 0
+SHORT_LINES = b"".join(b"line %d\n" % i for i in range(60))
+
+
+@pytest.mark.parametrize("line, keys", [
+    (b"-" * (PIECE + 100) + b"#MARK" + b"-" * 300, ["G"] + ["10k"] * 5 + ["7k"]),
+    (b"-" * 60 + b"#MARK" + b"-" * 2 * PIECE, ["3\x1b)", "10j", "10k"]),
+    (b"#MARK" + b"x\b" * PIECE + b"end", ["G"] + ["10k"] * 5 + ["7k"]),
+], ids=["wrapped", "shifted", "backspaces"])
+def test_match_in_a_long_line_stays_highlighted(tmp_path, line, keys):
+    """
+    A match is still highlighted after scrolling away and back:
+      wrapped:    in a screen line in the second piece of its line.
+      shifted:    in the first piece of a line shifted right (not with -S).
+      backspaces: at the start of a screen line which holds several pieces.
+    """
+    path = tmp_path / "long"
+    path.write_bytes(SHORT_LINES + line + b"\n" + SHORT_LINES)
     # Without -c, which would draw each page from the top down (forw_line).
-    with Less(["-f", PROMPT, path], rows=ROWS, cols=COLS) as less:
-        assert less.keys("/#M\n") and less.keys("G")
-        while less.prompt()[0] > first:
-            assert less.keys("b")
-            top, _ = check_screen(less, expected, index)
-            seen += check_highlighted(less, expected, top, data, offsets, len("#M"))
+    with Less(["-f", PROMPT, str(path)], rows=10, cols=80) as less:
+        for k in ["/#MARK\n"] + keys:
+            assert less.keys(k)
+        rows = [r for r, text in enumerate(less.lines()) if "#MARK" in text]
+        assert rows, "#MARK isn't on the screen"
+        col = less.lines()[rows[0]].index("#MARK")
+        assert all(less.reversed_cells(rows[0])[col:col + 5])
         assert less.quit()
-    assert seen >= 4
 
 
 def test_caret_matches_only_at_line_starts(marker_file):

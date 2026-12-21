@@ -2582,19 +2582,6 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 }
 
 /*
- * Set up highlighting (and filtering) for the screen line which ends at epos.
- *   line_start: the start of the line it's in.
- *   epos:       just after its last byte (not counting a newline).
- * From where it's told to start, prep_hilite may prepare only one piece
- * of a long line, so tell it to start at most a piece before epos.
- */
-public void prep_hilite_back(POSITION line_start, POSITION epos)
-{
-	POSITION spos = (epos - line_start > SEARCH_PIECE) ? epos - SEARCH_PIECE : line_start;
-	prep_hilite(spos, NULL_POSITION, 1);
-}
-
-/*
  * Set the pattern to be used for line filtering.
  */
 public void set_filter_pattern(constant char *pattern, int search_type)
