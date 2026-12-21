@@ -200,6 +200,24 @@ def test_matches_stay_highlighted_while_paging(marker_file):
     assert seen >= len(offsets)
 
 
+def test_matches_are_highlighted_when_paging_back(marker_file):
+    """Paging back from the end into a long line, matches several pieces into it are highlighted (prep_hilite_back)."""
+    path, data, offsets, _ = marker_file
+    expected = screen_lines(data, COLS)
+    index = line_index(expected)
+    first = offsets[b"#M0007#"]  # Just before the last piece of the long line.
+    seen = 0
+    # Without -c, which would draw each page from the top down (forw_line).
+    with Less(["-f", PROMPT, path], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/#M\n") and less.keys("G")
+        while less.prompt()[0] > first:
+            assert less.keys("b")
+            top, _ = check_screen(less, expected, index)
+            seen += check_highlighted(less, expected, top, data, offsets, len("#M"))
+        assert less.quit()
+    assert seen >= 4
+
+
 def test_caret_matches_only_at_line_starts(marker_file):
     """^ doesn't match where search_range cuts a long line into pieces (a marker is at one)."""
     path, data, offsets, _ = marker_file

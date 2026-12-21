@@ -400,6 +400,7 @@ public POSITION forw_line(POSITION curr_pos, POSITION *p_linepos, lbool *p_newli
 public POSITION back_line(POSITION curr_pos, POSITION *p_linepos, lbool *p_newline)
 {
 	POSITION base_pos;
+	POSITION end_pos;
 	POSITION new_pos;
 	POSITION edisp_pos;
 	POSITION begin_new_pos;
@@ -459,6 +460,7 @@ get_back_line:
 	/*
 	 * Scan backwards until we hit the beginning of the line.
 	 */
+	end_pos = ch_tell();
 	for (;;)
 	{
 		c = ch_back_get();
@@ -485,7 +487,9 @@ get_back_line:
 
 #if HILITE_SEARCH
 	if (hilite_search == OPT_ONPLUS || is_filtering() || (status_col && hilite_search != OPT_ON))
-		prep_hilite(base_pos, NULL_POSITION, 1);
+	{
+		prep_hilite_back(base_pos, end_pos);
+	}
 #endif
 
 	/*
