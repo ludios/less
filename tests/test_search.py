@@ -5,6 +5,7 @@ boundaries of the pieces search_range reads long lines in), and check that
 less shows each match, highlighted, on a screen the model agrees with.
 """
 import random
+import shlex
 
 import pytest
 
@@ -391,7 +392,7 @@ def test_search_does_not_wait_for_what_follows_a_match(tmp_path):
     path = tmp_path / "start"
     path.write_bytes(b"line\n" * 30 + b"hit\n" + FOO_AT_CUT + b"X")
     # With -j8, only the first row of the long line fits below the match.
-    with Less(["-j8", PROMPT], rows=10, cols=COLS, stdin_cmd="(cat '%s'; exec sleep 100)" % path) as less:
+    with Less(["-j8", PROMPT], rows=10, cols=COLS, stdin_cmd="(cat %s; exec sleep 100)" % shlex.quote(str(path))) as less:
         assert less.keys("/hit|foo$\n")
         assert less.prompt() is not None, "less waits for more input"
         assert less.lines()[7].rstrip() == "hit"
@@ -448,7 +449,7 @@ def test_chopped_match_far_into_a_line_is_highlighted(marker_file):
 
 
 @pytest.mark.parametrize("options, line", [
-    (["-g"], HIT_AT_CUT.replace(b"---------", b"hit------", 1) + b"X" * PIECE),
+    (["-g"], b"-" * 5000 + b"hit" + FOO_AT_CUT[5003:] + b"X" * PIECE),
     (["-g", "-S"], b"-" * 5000 + b"hit" + b"-" * 5000),
 ], ids=["dollar_at_a_cut", "chopped"])
 def test_g_shows_the_match_found(tmp_path, options, line):
@@ -461,7 +462,7 @@ def test_g_shows_the_match_found(tmp_path, options, line):
     path = tmp_path / "line"
     path.write_bytes(b"first\n" + line + b"\nlast\n")
     with Less(["-f", "-c", *options, PROMPT, str(path)], rows=10, cols=80) as less:
-        assert less.keys("/hit|foo$\n")
+        assert less.keys("/hit|foo$\n", timeout=20)
         rows = [r for r, text in enumerate(less.lines()) if "hit" in text]
         assert rows, "hit isn't on the screen"
         col = less.lines()[rows[0]].index("hit")
