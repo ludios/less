@@ -4,11 +4,12 @@ Long operations on huge lines (a sparse file of NULs, a pipe of NULs):
 much memory doing them.
 """
 import os
+import subprocess
 import time
 
 import pytest
 
-from lessdrive import MAX_RSS_KB, PROMPT, Less
+from lessdrive import LESS_BIN, MAX_RSS_KB, PROMPT, Less
 from model import screen_lines
 from screencheck import check_screen, line_index
 
@@ -127,6 +128,32 @@ def test_interrupt_scrolling_keeps_screen_lines_whole(files):
             assert less.keys("j")
             check_screen(less, expected, index)
         assert less.quit()
+
+
+@pytest.mark.skipif(b"PCRE2" not in subprocess.run([LESS_BIN, "--version"], capture_output=True).stdout,
+                    reason="only PCRE2 has a way to stop a match")
+@pytest.mark.parametrize("keys, line", [("/\\S+$\n", b"word \n"), ("/!\\S+$\n", b"word\n"), ("&\\S+$\n", b"word \n")],
+                         ids=["search", "search_no_match", "filter"])
+def test_interrupt_slow_match(tmp_path, keys, line):
+    """
+    Matching \\S+$ against a long word with a space after it takes time
+    quadratic in the word's length.  ^C stops it, and less stays where it was.
+    (If the word is on the screen, less then tries to highlight matches in it,
+    until another ^C.)
+      keys: do the search.
+      line: a line that the search passes, to fill the screen before the long word.
+    """
+    path = tmp_path / "word"
+    path.write_bytes(line * 30 + b"x" * 250000 + b" \n")
+    with Less(["-f", PROMPT, str(path)], rows=24, cols=80) as less:
+        assert not less.keys(keys, timeout=1.5), "finished too soon to test"
+        less.interrupt()
+        assert less.wait_idle(timeout=2), "still busy 2 s after ^C"
+        assert less.dismiss_messages()
+        less.keys("\x0c")
+        assert less.prompt() == (0, 1, False)
+        assert [row.strip() for row in less.lines()[:-1]] == ["word"] * 23
+        assert less.quit(), "q didn't quit"
 
 
 def test_interrupt_cancels_filter(tmp_path):

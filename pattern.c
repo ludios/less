@@ -17,6 +17,38 @@
 extern int caseless;
 extern int is_caseless;
 extern int utf_mode;
+extern int sigs;
+
+#if HAVE_PCRE2
+/*
+ * pcre2_match calls this each time it tries the pattern at another char:
+ * see compile_pattern2.  Stop the match if the user has pressed ^C.
+ */
+static int abort_callout(pcre2_callout_block *block, void *data)
+{
+	(void) block;
+	(void) data;
+	return (ABORT_SIGS() ? PCRE2_ERROR_CALLOUT : 0);
+}
+
+/*
+ * Return the context for pcre2_match, which tells it to call abort_callout.
+ */
+static pcre2_match_context * match_context(void)
+{
+	static pcre2_match_context *mcontext = NULL;
+
+	if (mcontext == NULL)
+	{
+		mcontext = pcre2_match_context_create(NULL);
+		if (mcontext != NULL)
+		{
+			pcre2_set_callout(mcontext, abort_callout, NULL);
+		}
+	}
+	return (mcontext);
+}
+#endif
 
 /*
  * Compile a search pattern, for future use by match_pattern.
@@ -81,10 +113,20 @@ static int compile_pattern2(constant char *pattern, int search_type, PATTERN_TYP
 	int errcode;
 	PCRE2_SIZE erroffset;
 	PARG parg;
-	pcre2_code *comp = pcre2_compile((PCRE2_SPTR)pattern, strlen(pattern),
+	pcre2_code *comp;
+	/*
+	 * (?C) calls abort_callout.  Nothing may come before a setting
+	 * like (*UCP), so then do without: ^C won't stop a slow match.
+	 */
+	constant char *callout = (strncmp(pattern, "(*", 2) == 0) ? "" : "(?C)";
+	char *cpattern = (char *) ecalloc(strlen(callout) + strlen(pattern) + 1, sizeof(char));
+	strcpy(cpattern, callout);
+	strcat(cpattern, pattern);
+	comp = pcre2_compile((PCRE2_SPTR)cpattern, strlen(cpattern),
 			((utf_mode) ? PCRE2_UTF | PCRE2_NO_UTF_CHECK : 0) |
 			(is_caseless ? PCRE2_CASELESS : 0),
 			&errcode, &erroffset, NULL);
+	free(cpattern);
 	if (comp == NULL)
 	{
 		if (show_error)
@@ -431,7 +473,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 			flags |= PCRE2_NO_UTF_CHECK;
 		}
 		mcount = pcre2_match(pattern, (PCRE2_SPTR)line, line_len,
-			line_off, flags, md, NULL);
+			line_off, flags, md, match_context());
 		matched = (mcount > 0);
 		if (matched)
 		{
@@ -526,6 +568,11 @@ public lbool match_pattern(PATTERN_TYPE pattern, constant char *tpattern, consta
 		}
 		line_off = mend;
 		notbol = 1;
+	}
+	/* An interrupted match says nothing about the line, not even that it doesn't match. */
+	if (ABORT_SIGS())
+	{
+		return (FALSE);
 	}
 	if (search_type & SRCH_NO_MATCH)
 		matched = !matched;
