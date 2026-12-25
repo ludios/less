@@ -12,6 +12,7 @@
  */
 
 #include "less.h"
+#include "charset.h"
 
 extern int caseless;
 extern int is_caseless;
@@ -417,8 +418,19 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 #if HAVE_PCRE2
 	{
 		int flags = ((notbol) ? PCRE2_NOTBOL : 0) | ((noteol) ? PCRE2_NOTEOL | PCRE2_ANCHORED : 0);
+		int mcount;
 		pcre2_match_data *md = pcre2_match_data_create_from_pattern(pattern, NULL);
-		int mcount = pcre2_match(pattern, (PCRE2_SPTR)line, line_len,
+		/*
+		 * If we're past the start of the line, an earlier match has made sure
+		 * that it's valid UTF-8.  Checking the rest of a long line again for
+		 * each of many matches takes most of the time.
+		 * (With \C, a match may end inside a char: then let PCRE2 refuse to go on.)
+		 */
+		if (line_off > 0 && !IS_UTF8_TRAIL(line[line_off]))
+		{
+			flags |= PCRE2_NO_UTF_CHECK;
+		}
+		mcount = pcre2_match(pattern, (PCRE2_SPTR)line, line_len,
 			line_off, flags, md, NULL);
 		matched = (mcount > 0);
 		if (matched)
