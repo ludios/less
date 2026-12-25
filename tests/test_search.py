@@ -316,6 +316,17 @@ def test_dollar_at_a_cut(tmp_path, line, pattern, shown, highlighted):
         assert less.quit()
 
 
+def test_dollar_does_not_match_where_a_screen_line_wraps(tmp_path):
+    """A search back from a screen line inside a line doesn't take the end of the previous screen line for the line's end."""
+    path = tmp_path / "wrapped"
+    path.write_bytes(b"-" * 77 + b"foo" + b"X" * 80 * 30 + b"\n")
+    with Less(["-a", "-c", PROMPT, str(path)], rows=10, cols=80) as less:
+        assert less.keys("j") and less.prompt()[0] == 80
+        assert less.keys("?foo$\n")
+        assert less.lines()[-1].startswith("Pattern not found")
+        assert less.keys("\r") and less.keys("?foo\n") and less.prompt()[0] == 0
+
+
 @pytest.mark.parametrize("keys", ["/\\S+$\n", "G?\\S+$\n"], ids=["forward", "back"])
 def test_dollar_after_a_long_word_is_quick(tmp_path, keys):
     """

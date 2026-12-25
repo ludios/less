@@ -1820,7 +1820,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			 * starting position of that line in linepos.
 			 */
 			end_pos = pos;
-			end_cut = piece_cut;
+			end_cut = !at_line_start;
 			if (at_line_start)
 			{
 				line_counted = FALSE;
