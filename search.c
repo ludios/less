@@ -20,6 +20,7 @@
 #define MAXPOS(a,b)     (((a) > (b)) ? (a) : (b))
 
 extern int sigs;
+extern lbool match_interrupted;
 extern int how_search;
 extern int caseless;
 extern int jump_sline;
@@ -2370,6 +2371,7 @@ public int search(int search_type, constant char *pattern, int n)
 	POSITION opos;
 	POSITION lastlinepos = NULL_POSITION;
 
+	match_interrupted = FALSE;
 	if (pattern == NULL || *pattern == '\0')
 	{
 		/*
@@ -2536,6 +2538,14 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 	int i;
 
 	if (!prev_pattern(&search_info) && !is_filtering())
+	{
+		return;
+	}
+	/*
+	 * After ^C has stopped a slow match, don't start it again
+	 * to redraw the screen: do without highlights until the next search.
+	 */
+	if (match_interrupted && !is_filtering())
 	{
 		return;
 	}

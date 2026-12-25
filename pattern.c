@@ -19,16 +19,24 @@ extern int is_caseless;
 extern int utf_mode;
 extern int sigs;
 
+/* Has ^C stopped a match?  (search.c resets this.) */
+public lbool match_interrupted = FALSE;
+
 #if HAVE_PCRE2
 /*
- * pcre2_match calls this each time it tries the pattern at another char:
- * see compile_pattern2.  Stop the match if the user has pressed ^C.
+ * pcre2_match calls this before each item of the pattern that it tries
+ * (because of PCRE2_AUTO_CALLOUT).  Stop the match if the user has pressed ^C.
  */
 static int abort_callout(pcre2_callout_block *block, void *data)
 {
 	(void) block;
 	(void) data;
-	return (ABORT_SIGS() ? PCRE2_ERROR_CALLOUT : 0);
+	if (ABORT_SIGS())
+	{
+		match_interrupted = TRUE;
+		return (PCRE2_ERROR_CALLOUT);
+	}
+	return (0);
 }
 
 /*
@@ -113,20 +121,11 @@ static int compile_pattern2(constant char *pattern, int search_type, PATTERN_TYP
 	int errcode;
 	PCRE2_SIZE erroffset;
 	PARG parg;
-	pcre2_code *comp;
-	/*
-	 * (?C) calls abort_callout.  Nothing may come before a setting
-	 * like (*UCP), so then do without: ^C won't stop a slow match.
-	 */
-	constant char *callout = (strncmp(pattern, "(*", 2) == 0) ? "" : "(?C)";
-	char *cpattern = (char *) ecalloc(strlen(callout) + strlen(pattern) + 1, sizeof(char));
-	strcpy(cpattern, callout);
-	strcat(cpattern, pattern);
-	comp = pcre2_compile((PCRE2_SPTR)cpattern, strlen(cpattern),
+	pcre2_code *comp = pcre2_compile((PCRE2_SPTR)pattern, strlen(pattern),
+			PCRE2_AUTO_CALLOUT |
 			((utf_mode) ? PCRE2_UTF | PCRE2_NO_UTF_CHECK : 0) |
 			(is_caseless ? PCRE2_CASELESS : 0),
 			&errcode, &erroffset, NULL);
-	free(cpattern);
 	if (comp == NULL)
 	{
 		if (show_error)

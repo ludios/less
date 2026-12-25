@@ -130,29 +130,35 @@ def test_interrupt_scrolling_keeps_screen_lines_whole(files):
         assert less.quit()
 
 
-@pytest.mark.skipif(b"PCRE2" not in subprocess.run([LESS_BIN, "--version"], capture_output=True).stdout,
-                    reason="only PCRE2 has a way to stop a match")
-@pytest.mark.parametrize("keys, line", [("/\\S+$\n", b"word \n"), ("/!\\S+$\n", b"word\n"), ("&\\S+$\n", b"word \n")],
-                         ids=["search", "search_no_match", "filter"])
-def test_interrupt_slow_match(tmp_path, keys, line):
+@pytest.mark.parametrize("before", [0, 5, 30], ids=["top", "on_screen", "off_screen"])
+@pytest.mark.parametrize("keys, line", [
+    ("/\\S+$\n", b"word \n"),
+    ("/!\\S+$\n", b"word\n"),
+    ("&\\S+$\n", b"word \n"),
+    ("/(*UCP)\\S+$\n", b"word \n"),
+    ("/.*\\S+$\n", b"word \n"),
+], ids=["search", "search_no_match", "filter", "setting", "one_start"])
+def test_interrupt_slow_match(tmp_path, keys, line, before):
     """
     Matching \\S+$ against a long word with a space after it takes time
-    quadratic in the word's length.  ^C stops it, and less stays where it was.
-    (If the word is on the screen, less then tries to highlight matches in it,
-    until another ^C.)
-      keys: do the search.
-      line: a line that the search passes, to fill the screen before the long word.
+    quadratic in the word's length.  One ^C stops it, and less stays where it was,
+    without starting again to highlight matches in a word that is on the screen.
+      keys:   start the search or the filter.
+      line:   a line which that has to go past, to get to the long word.
+      before: how many of those lines come before the long word.
     """
+    if b"PCRE2" not in subprocess.run([LESS_BIN, "--version"], capture_output=True).stdout:
+        pytest.skip("less can stop a match only with PCRE2")
     path = tmp_path / "word"
-    path.write_bytes(line * 30 + b"x" * 250000 + b" \n")
+    path.write_bytes(line * before + b"x" * 250000 + b" \n")
     with Less(["-f", PROMPT, str(path)], rows=24, cols=80) as less:
+        screen = less.lines()
         assert not less.keys(keys, timeout=1.5), "finished too soon to test"
         less.interrupt()
         assert less.wait_idle(timeout=2), "still busy 2 s after ^C"
         assert less.dismiss_messages()
         less.keys("\x0c")
-        assert less.prompt() == (0, 1, False)
-        assert [row.strip() for row in less.lines()[:-1]] == ["word"] * 23
+        assert less.lines() == screen
         assert less.quit(), "q didn't quit"
 
 
