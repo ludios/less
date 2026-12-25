@@ -247,6 +247,7 @@ def test_caret_matches_only_at_line_starts(marker_file):
 
 
 FOO_AT_CUT = b"-" * (PIECE - 3) + b"foo"
+HIT_AT_CUT = b"-" * (PIECE - 9) + b"hit---foo"
 
 
 @pytest.mark.parametrize("eol", [b"\n", b"\r\n", b""], ids=["lf", "crlf", "eof"])
@@ -274,27 +275,70 @@ def test_dollar_matches_only_at_line_ends(tmp_path, keys, eol):
             assert less.quit()
 
 
-@pytest.mark.parametrize("before_cut", [0, 2], ids=["after_cut", "split_by_cut"])
-def test_dollar_ignores_a_color_sequence_at_a_cut(tmp_path, before_cut):
-    """With -R, $ matches before a color sequence that ends a line, as in a short line, wherever the line is cut."""
-    path = tmp_path / "color"
-    path.write_bytes(b"first\n" + FOO_AT_CUT[before_cut:] + b"\x1b[0m\nlast\n")
+RESET = b"\x1b[0m"
+
+
+@pytest.mark.parametrize("line, pattern, shown, highlighted", [
+    (FOO_AT_CUT + RESET, "foo$", "foo", "foo"),
+    (FOO_AT_CUT[2:] + RESET, "foo$", "foo", "foo"),
+    (FOO_AT_CUT + RESET * 1000, "foo$", "foo", "foo"),
+    (RESET * (PIECE // 4 - 1) + b"\x1b[00m", "^$", "", ""),
+    (FOO_AT_CUT + b"\bo", "foo$", "foo", "foo"),
+    (FOO_AT_CUT + b"\bX", "foo$", "foX", None),
+    (FOO_AT_CUT + RESET + b"X", "foo$", "fooX", None),
+    (HIT_AT_CUT, "hit|foo$", "hit---foo", "hitfoo"),
+    (HIT_AT_CUT + RESET, "hit|foo$", "hit---foo", "hitfoo"),
+    (HIT_AT_CUT + b"-" * PIECE, "hit|foo$", "hit---foo", "hit"),
+    (FOO_AT_CUT + b"-" * PIECE, "fo(o$)?", "foo", "fo"),
+], ids=["color", "split_color", "many_colors", "only_colors", "bold", "overwritten", "color_then_text",
+        "other_match", "other_match_color", "other_match_line_goes_on", "optional_dollar"])
+def test_dollar_at_a_cut(tmp_path, line, pattern, shown, highlighted):
+    """
+    Where search_range cuts a long line, $ matches if a search with -R ignores
+    all that follows, and only then, as in a short line.
+      line:        the long line.
+      pattern:     what to search for.
+      shown:       the text around the cut, as less shows it.
+      highlighted: the chars of it which are highlighted, or None if the pattern isn't found.
+    """
+    path = tmp_path / "cut"
+    path.write_bytes(b"first\n" + line + b"\nlast\n")
     with Less(["-f", "-c", "-R", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
-        assert less.keys("/foo$\n")
+        assert less.keys("/" + pattern + "\n")
+        if highlighted is None:
+            assert less.lines()[-1].startswith("Pattern not found")
+            return
         assert less.prompt() is not None, less.lines()[-1]
+        row = next(r for r, text in enumerate(less.lines()) if shown in text)
+        col = less.lines()[row].index(shown)
+        reverse = less.reversed_cells(row)[col:col + len(shown)]
+        assert "".join(c for c, r in zip(shown, reverse) if r) == highlighted
         assert less.quit()
 
 
-def test_dollar_highlights_only_at_line_ends(tmp_path):
-    """In a piece with another match, foo at the cut isn't highlighted for foo$."""
-    path = tmp_path / "hit"
-    path.write_bytes(b"first\n" + b"-" * (PIECE - 9) + b"hit---foo" + b"-" * PIECE + b"\n")
+@pytest.mark.parametrize("keys", ["/\\S+$\n", "G?\\S+$\n"], ids=["forward", "back"])
+def test_dollar_after_a_long_word_is_quick(tmp_path, keys):
+    """
+    Where search_range cuts a long word, \\S+$ doesn't match, and less doesn't
+    find that out by trying each char of the word, which would take minutes.
+    """
+    path = tmp_path / "word"
+    path.write_bytes(b"first \n" + b"x" * (3 * PIECE) + b"\n \n")
     with Less(["-f", "-c", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
-        assert less.keys("/hit|foo$\n")
-        row = next(r for r, text in enumerate(less.lines()) if "hit---foo" in text)
-        col = less.lines()[row].index("hit---foo")
-        assert less.reversed_cells(row)[col:col + 9] == [True] * 3 + [False] * 6
+        assert less.keys(keys, timeout=20), "less didn't become idle"
+        assert less.prompt() is not None and less.prompt()[1] == 2
         assert less.quit()
+
+
+def test_search_does_not_wait_for_what_follows_a_match(tmp_path):
+    """In a pipe that has paused, one more char is enough to see that $ doesn't match at a cut."""
+    path = tmp_path / "start"
+    path.write_bytes(b"line\n" * 30 + b"hit\n" + FOO_AT_CUT + b"X")
+    # With -j8, only the first row of the long line fits below the match.
+    with Less(["-j8", PROMPT], rows=10, cols=COLS, stdin_cmd="(cat %s; exec sleep 100)" % path) as less:
+        assert less.keys("/hit|foo$\n")
+        assert less.prompt() is not None, "less waits for more input"
+        assert less.lines()[7].rstrip() == "hit"
 
 
 @pytest.mark.parametrize("k", [2, 4, 5, 6])

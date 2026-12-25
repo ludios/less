@@ -1058,13 +1058,150 @@ static void create_hilites(POSITION linepos, constant char *line, constant char 
 	}
 }
 
+#endif /* HILITE_SEARCH */
+
 /*
- * Make a hilite for each string in a physical line which matches 
- * the current pattern.
+ * search_range reads a line longer than this many bytes in pieces,
+ * each searched as though it were a line, so that searching a very
+ * long line doesn't need much memory.  A match can't span two pieces.
+ * Filters and searches for non-matching lines (/!) need whole lines,
+ * so for them it reads whole lines, needing memory in proportion.
+ */
+#define SEARCH_PIECE    (256L*1024)
+
+#define NSP             (NUM_SEARCH_COLORS+2)
+
+/*
+ * A line, or a piece of a long line, converted for matching.
+ */
+struct piece
+{
+	constant char *text;  /* the converted text */
+	size_t len;           /* length of text */
+	int *chpos;           /* where in the file each byte of text comes from, counting from text_pos */
+	int cvt_ops;          /* how the text was converted */
+	POSITION text_pos;    /* where the text starts in the file */
+	POSITION end_pos;     /* where the piece ends in the file */
+	lbool start_cut;      /* the piece doesn't start a line */
+	lbool end_cut;        /* we cut the piece's line at end_pos (but maybe only ignored bytes follow) */
+	lbool line_goes_on;   /* we've looked, and other bytes follow too */
+};
+
+/*
+ * Does a line end where a piece cut from it does, as far as a search can tell?
+ * It does if what's left of the line converts to nothing (e.g. a CR, or
+ * ANSI sequences with -R).  The cut may split a sequence, and a backspace may
+ * follow it, so reread the line from the piece's last char (or if it has none,
+ * from its start): that must convert to only that char.
+ */
+static lbool piece_ends_line(constant struct piece *piece)
+{
+	POSITION last_pos = piece->text_pos + ((piece->len > 0) ? piece->chpos[piece->len-1] : 0);
+	size_t last_len = 0; /* length of the piece's last char, converted */
+	size_t ahead;        /* how far to read past the cut */
+
+	while (last_len < piece->len && piece->chpos[piece->len-1-last_len] == piece->chpos[piece->len-1])
+	{
+		last_len++;
+	}
+	/* Read no further than we need, because that may mean waiting for more input. */
+	for (ahead = 1;  ahead <= SEARCH_PIECE;  ahead *= 2)
+	{
+		size_t max_len = (size_t) (piece->end_pos - last_pos) + ahead;
+		size_t raw_len, len;
+		constant char *raw;
+		char *text;
+		lbool same;
+
+		if (forw_raw_line_len(last_pos, max_len, &raw, &raw_len) == NULL_POSITION || ABORT_SIGS())
+		{
+			return (FALSE);
+		}
+		len = raw_len;
+		text = (char *) ecalloc(1, cvt_length(len, piece->cvt_ops));
+		cvt_text(text, raw, NULL, &len, piece->cvt_ops);
+		same = (len == last_len && memcmp(text, piece->text + piece->len - last_len, last_len) == 0);
+		free(text);
+		if (raw_len < max_len)
+		{
+			/* We've read the rest of the line. */
+			return (same);
+		}
+		if (len > last_len)
+		{
+			return (FALSE);
+		}
+	}
+	/* Give up: only ignored bytes follow for as long as another piece. */
+	return (FALSE);
+}
+
+/*
+ * Find the first match of the current pattern in a piece.
+ * ^ and $ match only where the piece's line starts and ends.
+ *   piece:       the piece; we note in it whether its line goes on.
+ *   line_off:    where in the piece's text to start looking.
+ *   sp,ep:       set to the match, as by match_pattern; they have NSP elements.
+ *   search_type: as for match_pattern.
+ */
+static lbool match_piece(struct piece *piece, size_t line_off, constant char **sp, constant char **ep, int search_type)
+{
+	constant char *cut_sp[NSP];
+	constant char *cut_ep[NSP];
+	size_t start_off;
+	lbool cut_match;
+
+	if (!match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
+			line_off, sp, ep, NSP, piece->start_cut || line_off > 0, FALSE, search_type))
+	{
+		return (FALSE);
+	}
+	if (!piece->end_cut || ep[0] != piece->text + piece->len)
+	{
+		return (TRUE);
+	}
+	/*
+	 * The match stops at the cut, perhaps only because $ matched there.
+	 * See what matches at the same place without that.  Look at what
+	 * follows the cut only if that makes a difference.
+	 */
+	start_off = ptr_diff(sp[0], piece->text);
+	cut_match = match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
+		start_off, cut_sp, cut_ep, NSP, piece->start_cut || start_off > 0, TRUE, search_type & ~SRCH_SUBSEARCH_ALL);
+	if (cut_match && cut_ep[0] == ep[0])
+	{
+		return (TRUE);
+	}
+	if (!piece->line_goes_on)
+	{
+		if (piece_ends_line(piece))
+		{
+			piece->end_cut = FALSE;
+			return (TRUE);
+		}
+		piece->line_goes_on = TRUE;
+	}
+	/*
+	 * If the match needed $, don't look for another one that starts later:
+	 * for \S+$ that would mean trying every char of a long word.
+	 */
+	if (cut_match)
+	{
+		memcpy(sp, cut_sp, sizeof(cut_sp));
+		memcpy(ep, cut_ep, sizeof(cut_ep));
+	}
+	return (cut_match);
+}
+
+#if HILITE_SEARCH
+/*
+ * Make a hilite for each string in a piece of a physical line which
+ * matches the current pattern.
  * sp,ep delimit the first match already found.
  */
-static void hilite_line(POSITION linepos, constant char *line, size_t line_len, int *chpos, constant char **sp, constant char **ep, int nsp, int noteol)
+static void hilite_line(struct piece *piece, constant char **sp, constant char **ep)
 {
+	constant char *line = piece->text;
 	size_t line_off = 0;
 
 	/*
@@ -1078,28 +1215,27 @@ static void hilite_line(POSITION linepos, constant char *line, size_t line_len, 
 	 *    (currently POSIX, PCRE and V8-with-regexec2). }}
 	 * sp[i] and ep[i] for i>0 delimit subpattern matches.
 	 * Color each of them with its unique color.
-	 * noteol is as for match_pattern.
 	 */
 	do {
 		constant char *lep = sp[0];
 		int i;
 		if (sp[0] == NULL || ep[0] == NULL)
 			break;
-		for (i = 1;  i < nsp;  i++)
+		for (i = 1;  i < NSP;  i++)
 		{
 			if (sp[i] == NULL || ep[i] == NULL)
 				break;
 			if (ep[i] > sp[i])
 			{
-				create_hilites(linepos, line, lep, sp[i],
-					AT_HILITE | AT_COLOR_SEARCH, chpos);
-				create_hilites(linepos, line, sp[i], ep[i], 
-					AT_HILITE | AT_COLOR_SUBSEARCH(i), chpos);
+				create_hilites(piece->text_pos, line, lep, sp[i],
+					AT_HILITE | AT_COLOR_SEARCH, piece->chpos);
+				create_hilites(piece->text_pos, line, sp[i], ep[i], 
+					AT_HILITE | AT_COLOR_SUBSEARCH(i), piece->chpos);
 				lep = ep[i];
 			}
 		}
-		create_hilites(linepos, line, lep, ep[0], 
-			AT_HILITE | AT_COLOR_SEARCH, chpos);
+		create_hilites(piece->text_pos, line, lep, ep[0], 
+			AT_HILITE | AT_COLOR_SEARCH, piece->chpos);
 
 		/*
 		 * If we matched more than zero characters,
@@ -1108,16 +1244,14 @@ static void hilite_line(POSITION linepos, constant char *line, size_t line_len, 
 		 */
 		if (ep[0] > &line[line_off])
 			line_off = ptr_diff(ep[0], line);
-		else if (line_off != line_len)
+		else if (line_off != piece->len)
 		{
 			constant char *p = &line[line_off];
-			step_charc(&p, +1, &line[line_len]);
+			step_charc(&p, +1, &line[piece->len]);
 			line_off = ptr_diff(p, line);
 		} else /* end of line */
 			break;
-	} while (match_pattern(info_compiled(&search_info), search_info.text,
-			line, line_len, line_off, sp, ep, nsp, 1, noteol,
-			search_info.search_type & ~SRCH_SUBSEARCH_ALL));
+	} while (match_piece(piece, line_off, sp, ep, search_info.search_type & ~SRCH_SUBSEARCH_ALL));
 
 }
 #endif
@@ -1559,15 +1693,6 @@ static void osc8_shift_visible(void)
 #endif /* OSC8_LINK */
 
 /*
- * search_range reads a line longer than this many bytes in pieces,
- * each searched as though it were a line, so that searching a very
- * long line doesn't need much memory.  A match can't span two pieces.
- * Filters and searches for non-matching lines (/!) need whole lines,
- * so for them it reads whole lines, needing memory in proportion.
- */
-#define SEARCH_PIECE    (256L*1024)
-
-/*
  * Is pos the start of a line?
  * Like the line numbering, this treats the end of the file
  * as a line start even if the last line has no final newline.
@@ -1586,46 +1711,6 @@ static lbool is_line_start(POSITION pos)
 }
 
 /*
- * Does a line end where a piece cut from it does, as far as a search can tell?
- * It does if what's left of the line converts to nothing (e.g. a CR, or an
- * ANSI sequence with -R).  To see that even if the cut splits a sequence,
- * reread the line from the piece's last char: that must convert to only that char.
- *   chpos:     where in the file each byte of the converted piece comes from,
- *              counting from text_pos (from cvt_text).
- *   line_len:  length of the converted piece.
- *   text_pos:  where the text of the piece starts in the file.
- *   end_pos:   where the piece ends in the file.
- *   cvt_ops:   how the piece was converted.
- */
-static lbool piece_ends_line(constant int *chpos, size_t line_len, POSITION text_pos, POSITION end_pos, int cvt_ops)
-{
-	POSITION last_pos = (line_len > 0) ? text_pos + chpos[line_len-1] : end_pos;
-	size_t max_len = (size_t) (end_pos - last_pos) + 1024; /* room for a few sequences after the cut */
-	size_t last_len = 0; /* length of the piece's last char, converted */
-	size_t rest_len;
-	constant char *rest;
-	char *crest;
-
-	while (last_len < line_len && chpos[line_len-1-last_len] == chpos[line_len-1])
-	{
-		last_len++;
-	}
-	if (forw_raw_line_len(last_pos, max_len, &rest, &rest_len) == NULL_POSITION)
-	{
-		/* We're at the end of the file (or can't read on). */
-		return (!ABORT_SIGS());
-	}
-	if (rest_len >= max_len || ABORT_SIGS())
-	{
-		return (FALSE);
-	}
-	crest = (char *) ecalloc(1, cvt_length(rest_len, cvt_ops));
-	cvt_text(crest, rest, NULL, &rest_len, cvt_ops);
-	free(crest);
-	return (rest_len == last_len);
-}
-
-/*
  * Search a subset of the file, specified by start/end position.
  */
 static int search_range(POSITION pos, POSITION endpos, int search_type, int matches, int maxlines, POSITION *plinepos, POSITION *pendpos, POSITION *plastlinepos)
@@ -1634,10 +1719,8 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	char *cline;
 	size_t line_len;
 	LINENUM linenum;
-	#define NSP (NUM_SEARCH_COLORS+2)
 	constant char *sp[NSP];
 	constant char *ep[NSP];
-	lbool line_match;
 	int cvt_ops;
 	size_t cvt_len;
 	int *chpos;
@@ -1880,26 +1963,17 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 		 */
 		if (prev_pattern(&search_info))
 		{
-			/* A piece we cut from a long line doesn't start a line, for ^. */
-			line_match = match_pattern(info_compiled(&search_info), search_info.text,
-				cline, line_len, 0, sp, ep, NSP, piece_cut, FALSE, search_type);
-			if (line_match && end_cut)
-			{
-				/*
-				 * Nor does it end one, for $, unless only ignored bytes follow.
-				 * Look at what follows only if the match depends on it: reading
-				 * on may mean waiting for more input.
-				 */
-				line_match = match_pattern(info_compiled(&search_info), search_info.text,
-					cline, line_len, 0, sp, ep, NSP, piece_cut, TRUE, search_type);
-				if (!line_match && piece_ends_line(chpos, line_len, linepos + skip_bytes, end_pos, cvt_ops))
-				{
-					end_cut = FALSE;
-					line_match = match_pattern(info_compiled(&search_info), search_info.text,
-						cline, line_len, 0, sp, ep, NSP, piece_cut, FALSE, search_type);
-				}
-			}
-			if (line_match)
+			struct piece piece;
+			piece.text = cline;
+			piece.len = line_len;
+			piece.chpos = chpos;
+			piece.cvt_ops = cvt_ops;
+			piece.text_pos = linepos + skip_bytes;
+			piece.end_pos = end_pos;
+			piece.start_cut = piece_cut;
+			piece.end_cut = end_cut;
+			piece.line_goes_on = FALSE;
+			if (match_piece(&piece, 0, sp, ep, search_type))
 			{
 				/*
 				 * Got a match.
@@ -1912,7 +1986,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 					 * Just add the matches in this line to the 
 					 * hilite list and keep searching.
 					 */
-					hilite_line(linepos + skip_bytes, cline, line_len, chpos, sp, ep, NSP, end_cut);
+					hilite_line(&piece, sp, ep);
 #endif
 				} else if (!line_counted && --matches <= 0)
 				{
@@ -1931,7 +2005,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 						 * the matches in this one line.
 						 */
 						clr_hilite();
-						hilite_line(linepos + skip_bytes, cline, line_len, chpos, sp, ep, NSP, end_cut);
+						hilite_line(&piece, sp, ep);
 					}
 #endif
 					if (chop_line())

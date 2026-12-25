@@ -301,6 +301,9 @@ static int match(constant char *pattern, size_t pattern_len, constant char *buf,
  * Subpatterns are defined by parentheses in the regex language.
  *   notbol: the text doesn't start at the beginning of a line, so ^ shouldn't match there.
  *   noteol: the text doesn't stop at the end of a line, so $ shouldn't match there.
+ *           Then only a match that starts at line_off counts: looking further on
+ *           can take minutes, because a pattern like \S+$ would read the rest of
+ *           a long word again for each of its chars.
  * {{ Only the GNU, POSIX, PCRE and PCRE2 libraries support noteol. }}
  */
 static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t aline_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, int search_type)
@@ -321,7 +324,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 		pattern->not_bol = notbol;
 		pattern->not_eol = noteol;
 		pattern->regs_allocated = REGS_UNALLOCATED;
-		matched = re_search(pattern, line, line_len, line_off, line_len - line_off, &search_regs) >= 0;
+		matched = re_search(pattern, line, line_len, line_off, (noteol) ? 0 : line_len - line_off, &search_regs) >= 0;
 		if (matched)
 		{
 			*sp++ = line + search_regs.start[0];
@@ -333,15 +336,28 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		#define RM_COUNT (NUM_SEARCH_COLORS+2)
 		regmatch_t rm[RM_COUNT];
-		int flags = ((notbol) ? REG_NOTBOL : 0) | ((noteol) ? REG_NOTEOL : 0);
+		int flags = (notbol) ? REG_NOTBOL : 0;
+		/*
+		 * regexec can't try just one start.  Trying them all takes time
+		 * quadratic in the text's length, so if it's long, let $ match.
+		 */
+		if (noteol && line_len - line_off <= 2048)
+		{
+			flags |= REG_NOTEOL;
+		}
 #ifdef REG_STARTEND
 		flags |= REG_STARTEND;
 		rm[0].rm_so = line_off;
 		rm[0].rm_eo = line_len;
 #else
 		line += line_off;
+		line_off = 0;
 #endif
 		matched = !regexec(pattern, line, RM_COUNT, rm, flags);
+		if (noteol && matched && (size_t) rm[0].rm_so != line_off)
+		{
+			matched = 0;
+		}
 		if (matched)
 		{
 			int i;
@@ -369,7 +385,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		#define OVECTOR_COUNT ((3*NUM_SEARCH_COLORS)+3)
 		int ovector[OVECTOR_COUNT];
-		int flags = ((notbol) ? PCRE_NOTBOL : 0) | ((noteol) ? PCRE_NOTEOL : 0);
+		int flags = ((notbol) ? PCRE_NOTBOL : 0) | ((noteol) ? PCRE_NOTEOL | PCRE_ANCHORED : 0);
 		int i;
 		int ecount;
 		int mcount = pcre_exec(pattern, NULL, line, line_len,
@@ -400,7 +416,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 #endif
 #if HAVE_PCRE2
 	{
-		int flags = ((notbol) ? PCRE2_NOTBOL : 0) | ((noteol) ? PCRE2_NOTEOL : 0);
+		int flags = ((notbol) ? PCRE2_NOTBOL : 0) | ((noteol) ? PCRE2_NOTEOL | PCRE2_ANCHORED : 0);
 		pcre2_match_data *md = pcre2_match_data_create_from_pattern(pattern, NULL);
 		int mcount = pcre2_match(pattern, (PCRE2_SPTR)line, line_len,
 			line_off, flags, md, NULL);
