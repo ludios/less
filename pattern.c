@@ -19,9 +19,6 @@ extern int is_caseless;
 extern int utf_mode;
 extern int sigs;
 
-/* Has ^C stopped a match?  (search.c resets this.) */
-public lbool match_interrupted = FALSE;
-
 #if HAVE_PCRE2
 /*
  * What abort_callout needs to know about a match.
@@ -45,7 +42,6 @@ static int abort_callout(pcre2_callout_block *block, void *data)
 
 	if (ABORT_SIGS())
 	{
-		match_interrupted = TRUE;
 		return (PCRE2_ERROR_CALLOUT);
 	}
 	if (work->left != NULL)

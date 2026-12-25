@@ -469,6 +469,26 @@ def test_g_shows_the_match_found(tmp_path, options, line):
         assert less.quit()
 
 
+@pytest.mark.parametrize("pattern, line", [
+    ("hit|[^ ]+$", b"hit " + b"x" * 250000 + b" "),
+    ("hit(.*$)?", b"hit" * (PIECE // 2)),
+], ids=["slow_match", "many_matches"])
+def test_highlighting_is_quick(tmp_path, pattern, line):
+    """
+    If it would take minutes to find all the matches in a line that is on the
+    screen, less highlights only the first ones, and draws the screen quickly.
+    """
+    if not has_pcre2():
+        pytest.skip("less can stop a match only with PCRE2")
+    path = tmp_path / "line"
+    path.write_bytes(b"first \n" + line + b"X\nlast\n")
+    with Less(["-f", "-c", PROMPT, str(path)], rows=10, cols=80) as less:
+        assert less.keys("/" + pattern + "\n", timeout=10), "less didn't become idle"
+        assert less.lines()[0].startswith("hit")
+        assert less.reversed_cells(0)[:3] == [True] * 3
+        assert less.quit()
+
+
 @pytest.mark.parametrize("header", [0, 2], ids=["no-header", "header"])
 def test_n_skips_only_headers_without_line_numbers(tmp_path, header):
     """

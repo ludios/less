@@ -20,7 +20,6 @@
 #define MAXPOS(a,b)     (((a) > (b)) ? (a) : (b))
 
 extern int sigs;
-extern lbool match_interrupted;
 extern int how_search;
 extern int caseless;
 extern int jump_sline;
@@ -1076,6 +1075,13 @@ static void create_hilites(POSITION linepos, constant char *line, constant char 
  */
 #define CUT_WORK        (64 * (uintmax) SEARCH_PIECE)
 
+/*
+ * How much work finding the matches to highlight in a text of len bytes may
+ * take.  This keeps a slow pattern from delaying each redraw by more than about
+ * half a second for each piece; then some matches are not highlighted.
+ */
+#define HILITE_WORK(len) (1024 * (uintmax) MAXPOS(len, SEARCH_PIECE))
+
 #define NSP             (NUM_SEARCH_COLORS+2)
 
 /*
@@ -1093,6 +1099,7 @@ struct piece
 	lbool end_cut;        /* we cut the piece's line at end_pos (but maybe only ignored bytes follow) */
 	lbool line_goes_on;   /* we've looked, and other bytes follow too */
 	uintmax cut_work;     /* how much is left of CUT_WORK */
+	uintmax hilite_work;  /* how much is left of HILITE_WORK */
 };
 
 /*
@@ -1173,7 +1180,7 @@ static lbool is_same_match(constant char **sp1, constant char **ep1, constant ch
  *   piece:       the piece; we note in it whether its line goes on.
  *   line_off:    where in the piece's text to start looking.
  *   sp,ep:       set to the match, as by match_pattern; they have NSP elements.
- *   search_type: as for match_pattern.
+ *   search_type: as for match_pattern; SRCH_FIND_ALL means that the match is only for highlighting.
  * Returns whether there is a match, or with SRCH_NO_MATCH, whether there is none.
  */
 static lbool match_piece(struct piece *piece, size_t line_off, constant char **sp, constant char **ep, int search_type)
@@ -1183,7 +1190,8 @@ static lbool match_piece(struct piece *piece, size_t line_off, constant char **s
 	lbool cut_match;
 
 	if (!match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
-			line_off, sp, ep, NSP, piece->start_cut || line_off > 0, FALSE, NULL, search_type))
+			line_off, sp, ep, NSP, piece->start_cut || line_off > 0, FALSE,
+			(search_type & SRCH_FIND_ALL) ? &piece->hilite_work : NULL, search_type))
 	{
 		return (FALSE);
 	}
@@ -1293,7 +1301,7 @@ static void hilite_line(struct piece *piece, constant char **first_sp, constant 
 			line_off = ptr_diff(p, line);
 		} else /* end of line */
 			break;
-	} while (match_piece(piece, line_off, sp, ep, search_info.search_type & ~SRCH_SUBSEARCH_ALL));
+	} while (match_piece(piece, line_off, sp, ep, (search_info.search_type & ~SRCH_SUBSEARCH_ALL) | SRCH_FIND_ALL));
 
 }
 #endif
@@ -2017,6 +2025,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			piece.end_cut = end_cut;
 			piece.line_goes_on = FALSE;
 			piece.cut_work = CUT_WORK;
+			piece.hilite_work = HILITE_WORK(line_len);
 			if (match_piece(&piece, 0, sp, ep, search_type))
 			{
 				/*
@@ -2409,7 +2418,6 @@ public int search(int search_type, constant char *pattern, int n)
 	POSITION opos;
 	POSITION lastlinepos = NULL_POSITION;
 
-	match_interrupted = FALSE;
 	if (pattern == NULL || *pattern == '\0')
 	{
 		/*
@@ -2576,14 +2584,6 @@ public void prep_hilite(POSITION spos, POSITION epos, int maxlines)
 	int i;
 
 	if (!prev_pattern(&search_info) && !is_filtering())
-	{
-		return;
-	}
-	/*
-	 * After ^C has stopped a slow match, don't start it again
-	 * to redraw the screen: do without highlights until the next search.
-	 */
-	if (match_interrupted && !is_filtering())
 	{
 		return;
 	}

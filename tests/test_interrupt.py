@@ -141,9 +141,9 @@ def test_interrupt_slow_match(tmp_path, keys, line, before):
     """
     Matching \\S+$ against a long word with a space after it takes time
     quadratic in the word's length.  One ^C stops it, and less stays where it was,
-    without starting again to highlight matches in a word that is on the screen.
+    and doesn't take long to redraw the screen, even if the word is on it.
       keys:   start the search or the filter.
-      line:   a line which that has to go past, to get to the long word.
+      line:   a line that the search or the filter goes past, to get to the long word.
       before: how many of those lines come before the long word.
     """
     if not has_pcre2():
@@ -156,9 +156,28 @@ def test_interrupt_slow_match(tmp_path, keys, line, before):
         less.interrupt()
         assert less.wait_idle(timeout=2), "still busy 2 s after ^C"
         assert less.dismiss_messages()
-        less.keys("\x0c")
+        assert less.keys("\x0c", timeout=5), "still busy 5 s after a redraw"
         assert less.lines() == screen
         assert less.quit(), "q didn't quit"
+
+
+def test_interrupt_keeps_highlights(tmp_path):
+    """After ^C has stopped a slow match, less still highlights other matches of the same pattern."""
+    if not has_pcre2():
+        pytest.skip("less can stop a match only with PCRE2")
+    path = tmp_path / "word"
+    path.write_bytes(b"first \nhit \n" + b"line \n" * 50 + b"x" * 250000 + b" \n" + b"hit \n" * 50)
+    with Less(["-f", PROMPT, str(path)], rows=24, cols=80) as less:
+        assert less.keys("/hit|[^ ]+=?$\n") and less.lines()[0].startswith("hit")
+        assert not less.keys("n", timeout=1.5), "finished too soon to test"
+        less.interrupt()
+        assert less.wait_idle(timeout=2), "still busy 2 s after ^C"
+        assert less.dismiss_messages()
+        for keys in ["g", "G"]:
+            assert less.keys(keys, timeout=5)
+            rows = [r for r, text in enumerate(less.lines()) if text.startswith("hit")]
+            assert rows and all(less.reversed_cells(r)[:3] == [True] * 3 for r in rows)
+        assert less.quit()
 
 
 def test_interrupt_cancels_filter(tmp_path):
