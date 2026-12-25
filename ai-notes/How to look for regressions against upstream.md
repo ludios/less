@@ -22,19 +22,25 @@ Build upstream's release that `prime` is based on and `prime` side by side, driv
 
 ## Known limits of searching in pieces
 
-In a line longer than 256 KiB, a match that spans two pieces isn't found, and `\A`, `\b`, `\>`, `\z` and `\Z` can match at a cut.
+In a line longer than 256 KiB, a match that spans two pieces isn't found, and what the pattern says about the text around a match is wrong at a cut: `\A`, `\b`, `\B`, `\>`, `\z`, `\Z`, and lookaheads such as `foo(?!X)`.
 
-`$` doesn't match at a cut, unless less was built with a regex library other than GNU, POSIX, PCRE or PCRE2. `match_piece` matches each piece both with and without `$` at its end, and looks at what follows the piece only if the results differ. The match without `$` has limits (see `match_pattern1`), because it can be very slow. Both limits can hide a match in a piece whose line goes on:
+`$` doesn't match at a cut. If a match is found with a pattern that contains `$`, `match_piece` looks for a match again without letting `$` match at the cut, from where the first match started. If that finds something else, it looks at what follows the piece. This has limits:
 
-- PCRE2 gets 20 ms of CPU time, and then the piece counts as not matching: `/hit|\S+$` can miss a `hit` in a long word.
-- With POSIX, a match that is longer than 2 KiB and reaches the cut counts as needing `$`.
-- GNU and PCRE don't have a limit, so `/\S+$` in a long word can still take minutes.
+- `foo(?!$)` isn't found at a cut.
+- With PCRE2, looking again may take only as much work as reading the piece 64 times (`CUT_WORK`): `/hit|\S+$` can miss a `hit` in a long word. After that, a match that ends before the cut counts as not needing `$`.
+- With POSIX, `$` does match at a cut if the match is longer than 2 KiB.
+- With GNU and PCRE, only a match with the same start counts: `/hit.*$|foo` can miss a `foo` that comes after a `hit`.
+- The other libraries always let `$` match at a cut.
 
-`piece_ends_line` doesn't notice that backspaces after a cut erase text before it (`foo` + cut + `X\b`), and it gives up after about 256 KiB of ignored bytes.
+`piece_ends_line` doesn't understand backspaces after a cut that erase more than the last character before it, or that erase what follows the cut (`foo` + cut + `X\b`). It also gives up after about 256 KiB of ignored bytes.
+
+If you give a search another limit, don't let it say that there is no match when it has only given up. A limit of 20 ms of CPU time (4f89ee18314a) lost matches of ordinary patterns, depending on how fast the machine was.
 
 ## Slow patterns
 
-`\S+$` takes time quadratic in the length of a word that has a space after it (18 s for 200 KiB), in v715 too. `MARK(.*$)?` is slow in a long line full of `MARK`. With PCRE2, ^C stops a slow match (`abort_callout` in `pattern.c`), and then `prep_hilite` doesn't highlight anything until the next search (unless a `&` filter is on), or the redraw would start the slow match again. `pcre2_set_match_limit` doesn't help, because PCRE2 counts from zero again at each start. `pcre2_set_offset_limit` would, but then each call looks for the pattern's first char again.
+`\S+$` takes time quadratic in the length of a word that has a space after it (18 s for 200 KiB), in v715 too. With PCRE2, ^C stops a slow match (`abort_callout` in `pattern.c`), and highlighting stops by itself after some work (`HILITE_WORK`), or it would start the slow match again at each redraw. So, in a line where a slow pattern matches very often, only the first matches are highlighted.
+
+`abort_callout` counts the work because PCRE2 calls it before each item of the pattern (`PCRE2_AUTO_CALLOUT`). Searches in short lines take about as long as without that for most patterns, but up to 1.7 times as long for some that try many items at each character. `pcre2_set_match_limit` can't limit the time that `\S+$` takes, because PCRE2 counts from zero again at each start.
 
 ## Building on NixOS
 
