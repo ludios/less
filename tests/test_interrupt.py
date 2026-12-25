@@ -4,12 +4,11 @@ Long operations on huge lines (a sparse file of NULs, a pipe of NULs):
 much memory doing them.
 """
 import os
-import subprocess
 import time
 
 import pytest
 
-from lessdrive import LESS_BIN, MAX_RSS_KB, PROMPT, Less
+from lessdrive import MAX_RSS_KB, PROMPT, Less, has_pcre2
 from model import screen_lines
 from screencheck import check_screen, line_index
 
@@ -147,7 +146,7 @@ def test_interrupt_slow_match(tmp_path, keys, line, before):
       line:   a line which that has to go past, to get to the long word.
       before: how many of those lines come before the long word.
     """
-    if b"PCRE2" not in subprocess.run([LESS_BIN, "--version"], capture_output=True).stdout:
+    if not has_pcre2():
         pytest.skip("less can stop a match only with PCRE2")
     path = tmp_path / "word"
     path.write_bytes(line * before + b"x" * 250000 + b" \n")

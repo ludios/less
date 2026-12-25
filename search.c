@@ -1138,60 +1138,72 @@ static lbool piece_ends_line(constant struct piece *piece)
 }
 
 /*
+ * Did match_pattern find the same match, with the same subpatterns, twice?
+ *   sp1,ep1,sp2,ep2: what it has set; each has NSP elements.
+ */
+static lbool is_same_match(constant char **sp1, constant char **ep1, constant char **sp2, constant char **ep2)
+{
+	int i;
+
+	for (i = 0;  i < NSP;  i++)
+	{
+		if (sp1[i] != sp2[i] || ep1[i] != ep2[i])
+		{
+			return (FALSE);
+		}
+		if (sp1[i] == NULL)
+		{
+			break;
+		}
+	}
+	return (TRUE);
+}
+
+/*
  * Find the first match of the current pattern in a piece.
  * ^ and $ match only where the piece's line starts and ends.
  *   piece:       the piece; we note in it whether its line goes on.
  *   line_off:    where in the piece's text to start looking.
  *   sp,ep:       set to the match, as by match_pattern; they have NSP elements.
  *   search_type: as for match_pattern.
+ * Returns whether there is a match, or with SRCH_NO_MATCH, whether there is none.
  */
 static lbool match_piece(struct piece *piece, size_t line_off, constant char **sp, constant char **ep, int search_type)
 {
+	lbool start_cut = piece->start_cut || line_off > 0;
+	/* Only $ depends on whether the line ends where the piece does. */
+	lbool end_matters = piece->end_cut && strchr(search_info.text, '$') != NULL;
 	constant char *cut_sp[NSP];
 	constant char *cut_ep[NSP];
-	size_t start_off;
-	lbool cut_match;
+	lbool eol_result;
+	lbool cut_result;
 
-	if (!match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
-			line_off, sp, ep, NSP, piece->start_cut || line_off > 0, FALSE, search_type))
+	if (!end_matters || piece->line_goes_on)
 	{
-		return (FALSE);
-	}
-	if (!piece->end_cut || ep[0] != piece->text + piece->len)
-	{
-		return (TRUE);
+		return (match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
+			line_off, sp, ep, NSP, start_cut, end_matters, search_type));
 	}
 	/*
-	 * The match stops at the cut, perhaps only because $ matched there.
-	 * See what matches at the same place without that.  Look at what
-	 * follows the cut only if that makes a difference.
+	 * See whether it makes a difference here if the line ends.  Only then
+	 * look at what follows the piece: that may mean waiting for more input.
 	 */
-	start_off = ptr_diff(sp[0], piece->text);
-	cut_match = match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
-		start_off, cut_sp, cut_ep, NSP, piece->start_cut || start_off > 0, TRUE, search_type & ~SRCH_SUBSEARCH_ALL);
-	if (cut_match && cut_ep[0] == ep[0])
+	eol_result = match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
+		line_off, sp, ep, NSP, start_cut, FALSE, search_type);
+	cut_result = match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
+		line_off, cut_sp, cut_ep, NSP, start_cut, TRUE, search_type);
+	if (eol_result == cut_result && is_same_match(sp, ep, cut_sp, cut_ep))
 	{
-		return (TRUE);
+		return (eol_result);
 	}
-	if (!piece->line_goes_on)
+	if (piece_ends_line(piece))
 	{
-		if (piece_ends_line(piece))
-		{
-			piece->end_cut = FALSE;
-			return (TRUE);
-		}
-		piece->line_goes_on = TRUE;
+		piece->end_cut = FALSE;
+		return (eol_result);
 	}
-	/*
-	 * If the match needed $, don't look for another one that starts later:
-	 * for \S+$ that would mean trying every char of a long word.
-	 */
-	if (cut_match)
-	{
-		memcpy(sp, cut_sp, sizeof(cut_sp));
-		memcpy(ep, cut_ep, sizeof(cut_ep));
-	}
-	return (cut_match);
+	piece->line_goes_on = TRUE;
+	memcpy(sp, cut_sp, sizeof(cut_sp));
+	memcpy(ep, cut_ep, sizeof(cut_ep));
+	return (cut_result);
 }
 
 #if HILITE_SEARCH
@@ -1751,7 +1763,8 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 	at_line_start = is_line_start(pos);
 	/*
 	 * prep_hilite starts a search only at the start of a line, or of a
-	 * piece of one; a user's search may start anywhere, as if at a line start.
+	 * piece of one.  A user's search may start anywhere; if it goes forward,
+	 * ^ matches there.
 	 */
 	cut = (search_type & SRCH_FIND_ALL) && !at_line_start;
 	/* Whether a line doesn't match can't be told from one piece of it. */

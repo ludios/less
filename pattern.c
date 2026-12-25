@@ -13,6 +13,9 @@
 
 #include "less.h"
 #include "charset.h"
+#if HAVE_TIME_H
+#include <time.h>
+#endif
 
 extern int caseless;
 extern int is_caseless;
@@ -25,15 +28,23 @@ public lbool match_interrupted = FALSE;
 #if HAVE_PCRE2
 /*
  * pcre2_match calls this before each item of the pattern that it tries
- * (because of PCRE2_AUTO_CALLOUT).  Stop the match if the user has pressed ^C.
+ * (because of PCRE2_AUTO_CALLOUT).  Stop the match if the user has pressed ^C,
+ * or if it has used too much time.
+ *   data: points to the clock() at which to stop, or is NULL for no limit.
  */
 static int abort_callout(pcre2_callout_block *block, void *data)
 {
+	static unsigned int ncalls = 0;
+
 	(void) block;
-	(void) data;
 	if (ABORT_SIGS())
 	{
 		match_interrupted = TRUE;
+		return (PCRE2_ERROR_CALLOUT);
+	}
+	/* Asking for the time takes longer than trying most items. */
+	if (data != NULL && ++ncalls % 64 == 0 && clock() > *(clock_t *) data)
+	{
 		return (PCRE2_ERROR_CALLOUT);
 	}
 	return (0);
@@ -41,18 +52,19 @@ static int abort_callout(pcre2_callout_block *block, void *data)
 
 /*
  * Return the context for pcre2_match, which tells it to call abort_callout.
+ *   deadline: as for abort_callout.
  */
-static pcre2_match_context * match_context(void)
+static pcre2_match_context * match_context(clock_t *deadline)
 {
 	static pcre2_match_context *mcontext = NULL;
 
 	if (mcontext == NULL)
 	{
 		mcontext = pcre2_match_context_create(NULL);
-		if (mcontext != NULL)
-		{
-			pcre2_set_callout(mcontext, abort_callout, NULL);
-		}
+	}
+	if (mcontext != NULL)
+	{
+		pcre2_set_callout(mcontext, abort_callout, deadline);
 	}
 	return (mcontext);
 }
@@ -343,10 +355,11 @@ static int match(constant char *pattern, size_t pattern_len, constant char *buf,
  * Subpatterns are defined by parentheses in the regex language.
  *   notbol: the text doesn't start at the beginning of a line, so ^ shouldn't match there.
  *   noteol: the text doesn't stop at the end of a line, so $ shouldn't match there.
- *           Then only a match that starts at line_off counts: looking further on
- *           can take minutes, because a pattern like \S+$ would read the rest of
- *           a long word again for each of its chars.
- * {{ Only the GNU, POSIX, PCRE and PCRE2 libraries support noteol. }}
+ *           If it takes long to find out whether anything else matches, say that
+ *           nothing does: at each char of a long word, \S+$ reads the rest of the
+ *           word before it fails, which would take minutes.
+ * {{ Only the GNU, POSIX, PCRE and PCRE2 libraries support noteol,
+ *    and with GNU and PCRE, it may take minutes. }}
  */
 static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t aline_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, int search_type)
 {
@@ -366,7 +379,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 		pattern->not_bol = notbol;
 		pattern->not_eol = noteol;
 		pattern->regs_allocated = REGS_UNALLOCATED;
-		matched = re_search(pattern, line, line_len, line_off, (noteol) ? 0 : line_len - line_off, &search_regs) >= 0;
+		matched = re_search(pattern, line, line_len, line_off, line_len - line_off, &search_regs) >= 0;
 		if (matched)
 		{
 			*sp++ = line + search_regs.start[0];
@@ -379,26 +392,34 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 		#define RM_COUNT (NUM_SEARCH_COLORS+2)
 		regmatch_t rm[RM_COUNT];
 		int flags = (notbol) ? REG_NOTBOL : 0;
-		/*
-		 * regexec can't try just one start.  Trying them all takes time
-		 * quadratic in the text's length, so if it's long, let $ match.
-		 */
-		if (noteol && line_len - line_off <= 2048)
-		{
-			flags |= REG_NOTEOL;
-		}
+		constant char *line_end = line + line_len;
 #ifdef REG_STARTEND
 		flags |= REG_STARTEND;
-		rm[0].rm_so = line_off;
-		rm[0].rm_eo = line_len;
 #else
 		line += line_off;
-		line_off = 0;
 #endif
-		matched = !regexec(pattern, line, RM_COUNT, rm, flags);
-		if (noteol && matched && (size_t) rm[0].rm_so != line_off)
+		for (;;)
 		{
-			matched = 0;
+#ifdef REG_STARTEND
+			rm[0].rm_so = line_off;
+			rm[0].rm_eo = line_len;
+#endif
+			matched = !regexec(pattern, line, RM_COUNT, rm, flags);
+			if (!noteol || (flags & REG_NOTEOL) || !matched || RM_EPTR(&rm[0], line) != line_end)
+			{
+				break;
+			}
+			/*
+			 * This match may need $.  Without that, regexec may take time
+			 * quadratic in the length of what matched, and can't be stopped.
+			 * So, if that's long, assume that the match does need $.
+			 */
+			if (line_end - RM_PTR(&rm[0], line) > 2048)
+			{
+				matched = 0;
+				break;
+			}
+			flags |= REG_NOTEOL;
 		}
 		if (matched)
 		{
@@ -427,7 +448,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		#define OVECTOR_COUNT ((3*NUM_SEARCH_COLORS)+3)
 		int ovector[OVECTOR_COUNT];
-		int flags = ((notbol) ? PCRE_NOTBOL : 0) | ((noteol) ? PCRE_NOTEOL | PCRE_ANCHORED : 0);
+		int flags = ((notbol) ? PCRE_NOTBOL : 0) | ((noteol) ? PCRE_NOTEOL : 0);
 		int i;
 		int ecount;
 		int mcount = pcre_exec(pattern, NULL, line, line_len,
@@ -458,8 +479,9 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 #endif
 #if HAVE_PCRE2
 	{
-		int flags = ((notbol) ? PCRE2_NOTBOL : 0) | ((noteol) ? PCRE2_NOTEOL | PCRE2_ANCHORED : 0);
+		int flags = ((notbol) ? PCRE2_NOTBOL : 0) | ((noteol) ? PCRE2_NOTEOL : 0);
 		int mcount;
+		clock_t deadline = (noteol) ? clock() + CLOCKS_PER_SEC / 50 : 0;
 		pcre2_match_data *md = pcre2_match_data_create_from_pattern(pattern, NULL);
 		/*
 		 * If we're past the start of the line, an earlier match has made sure
@@ -472,7 +494,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 			flags |= PCRE2_NO_UTF_CHECK;
 		}
 		mcount = pcre2_match(pattern, (PCRE2_SPTR)line, line_len,
-			line_off, flags, md, match_context());
+			line_off, flags, md, match_context((noteol) ? &deadline : NULL));
 		matched = (mcount > 0);
 		if (matched)
 		{

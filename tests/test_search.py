@@ -8,7 +8,7 @@ import random
 
 import pytest
 
-from lessdrive import PROMPT, Less
+from lessdrive import PROMPT, Less, has_pcre2
 from model import line_number_at, screen_lines
 from screencheck import check_screen, line_index
 
@@ -289,18 +289,32 @@ RESET = b"\x1b[0m"
     (HIT_AT_CUT, "hit|foo$", "hit---foo", "hitfoo"),
     (HIT_AT_CUT + RESET, "hit|foo$", "hit---foo", "hitfoo"),
     (HIT_AT_CUT + b"-" * PIECE, "hit|foo$", "hit---foo", "hit"),
-    (FOO_AT_CUT + b"-" * PIECE, "fo(o$)?", "foo", "fo"),
+    (FOO_AT_CUT + b"X", "fo(o$)?", "foo", "fo"),
+    (FOO_AT_CUT + b"X", "-.*foo$", "fooX", None),
+    (HIT_AT_CUT + b"X", "hit.*$|foo", "hit---foo", "foo"),
+    (HIT_AT_CUT + b"X", "hit---foo$|foo", "hit---foo", "foo"),
+    (FOO_AT_CUT + b"X", "\x131(foo$)|fo", "fooX", None),
+    (FOO_AT_CUT, "\x131(foo$)|fo", "foo", "foo"),
+    (FOO_AT_CUT + b"X", "fo(?=o$)", "fooX", None),
+    (FOO_AT_CUT + RESET, "fo(?=o$)", "foo", "fo"),
+    (FOO_AT_CUT + b"X", "foo(?!$)", "fooX", "foo"),
+    (FOO_AT_CUT + RESET, "foo(?!$)", "foo", None),
+    (FOO_AT_CUT + b"X", "f\\Koo(?:$|)", "fooX", "oo"),
 ], ids=["color", "split_color", "many_colors", "only_colors", "bold", "overwritten", "color_then_text",
-        "other_match", "other_match_color", "other_match_line_goes_on", "optional_dollar"])
+        "other_match", "other_match_color", "other_match_line_goes_on", "optional_dollar", "long_match",
+        "match_inside", "short_match_inside", "subsearch", "subsearch_line_ends", "lookahead", "lookahead_line_ends",
+        "negative_lookahead", "negative_lookahead_line_ends", "match_start_reset"])
 def test_dollar_at_a_cut(tmp_path, line, pattern, shown, highlighted):
     """
     Where search_range cuts a long line, $ matches if a search with -R ignores
     all that follows, and only then, as in a short line.
       line:        the long line.
-      pattern:     what to search for.
+      pattern:     what to search for (after ^S1: the first subpattern must match).
       shown:       the text around the cut, as less shows it.
       highlighted: the chars of it which are highlighted, or None if the pattern isn't found.
     """
+    if "(?" in pattern and not has_pcre2():
+        pytest.skip("POSIX patterns don't have lookaheads or \\K")
     path = tmp_path / "cut"
     path.write_bytes(b"first\n" + line + b"\nlast\n")
     with Less(["-f", "-c", "-R", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
@@ -308,7 +322,7 @@ def test_dollar_at_a_cut(tmp_path, line, pattern, shown, highlighted):
         if highlighted is None:
             assert less.lines()[-1].startswith("Pattern not found")
             return
-        assert less.prompt() is not None, less.lines()[-1]
+        assert less.prompt() is not None and less.prompt()[1] == 2, less.lines()[-1]
         row = next(r for r, text in enumerate(less.lines()) if shown in text)
         col = less.lines()[row].index(shown)
         reverse = less.reversed_cells(row)[col:col + len(shown)]
@@ -324,21 +338,27 @@ def test_dollar_does_not_match_where_a_screen_line_wraps(tmp_path):
         assert less.keys("j") and less.prompt()[0] == 80
         assert less.keys("?foo$\n")
         assert less.lines()[-1].startswith("Pattern not found")
-        assert less.keys("\r") and less.keys("?foo\n") and less.prompt()[0] == 0
+        assert less.keys("\r") and less.keys("?!foo$\n") and less.prompt()[0] == 0
 
 
-@pytest.mark.parametrize("keys", ["/\\S+$\n", "G?\\S+$\n"], ids=["forward", "back"])
-def test_dollar_after_a_long_word_is_quick(tmp_path, keys):
+@pytest.mark.parametrize("spaces, found", [(PIECE, False), (0, True)], ids=["spaces_follow", "ends_line"])
+@pytest.mark.parametrize("keys", ["/[^ ]+$\n", "G?[^ ]+$\n"], ids=["forward", "back"])
+def test_dollar_after_a_long_word_is_quick(tmp_path, keys, spaces, found):
     """
-    Where search_range cuts a long word, \\S+$ doesn't match, and less doesn't
+    Where search_range cuts a long word, [^ ]+$ doesn't match, and less doesn't
     find that out by trying each char of the word, which would take minutes.
+      keys:   do the search.
+      spaces: how many spaces follow the word.
+      found:  whether the search finds the word (only at its end).
     """
     path = tmp_path / "word"
-    path.write_bytes(b"first \n" + b"x" * (3 * PIECE) + b"\n \n")
+    path.write_bytes(b"first \n" + b"x" * (3 * PIECE) + b" " * spaces + b"\n \n")
     with Less(["-f", "-c", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
         assert less.keys(keys, timeout=20), "less didn't become idle"
-        assert less.prompt() is not None and less.prompt()[1] == 2
-        assert less.quit()
+        if found:
+            assert less.prompt()[0] > 2.9 * PIECE
+        else:
+            assert less.lines()[-1].startswith("Pattern not found")
 
 
 def test_search_does_not_wait_for_what_follows_a_match(tmp_path):

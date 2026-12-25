@@ -12,6 +12,7 @@ import select
 import shutil
 import signal
 import struct
+import subprocess
 import tempfile
 import termios
 import time
@@ -34,6 +35,11 @@ PROMPT_RE = re.compile(r"^\[(\d+|\?) (\d*|\?) ([01])\]")
 # Memory (KiB) less should stay within, even for huge inputs,
 # unless it's keeping a pipe's or a device's data.
 MAX_RSS_KB = 64 * 1024
+
+
+def has_pcre2():
+    """Return whether less was built with PCRE2."""
+    return b"PCRE2" in subprocess.run([LESS_BIN, "--version"], capture_output=True).stdout
 
 
 class Less:
