@@ -1070,6 +1070,12 @@ static void create_hilites(POSITION linepos, constant char *line, constant char 
  */
 #define SEARCH_PIECE    (256L*1024)
 
+/*
+ * How much work (see match_pattern) finding out what matches in one piece
+ * without $ may take: as much as reading a long piece 64 times.
+ */
+#define CUT_WORK        (64 * (uintmax) SEARCH_PIECE)
+
 #define NSP             (NUM_SEARCH_COLORS+2)
 
 /*
@@ -1086,6 +1092,7 @@ struct piece
 	lbool start_cut;      /* the piece doesn't start a line */
 	lbool end_cut;        /* we cut the piece's line at end_pos (but maybe only ignored bytes follow) */
 	lbool line_goes_on;   /* we've looked, and other bytes follow too */
+	uintmax cut_work;     /* how much is left of CUT_WORK */
 };
 
 /*
@@ -1161,7 +1168,8 @@ static lbool is_same_match(constant char **sp1, constant char **ep1, constant ch
 
 /*
  * Find the first match of the current pattern in a piece.
- * ^ and $ match only where the piece's line starts and ends.
+ * ^ and $ match only where the piece's line starts and ends, but a match that
+ * only (?!$) allows at a cut isn't found.
  *   piece:       the piece; we note in it whether its line goes on.
  *   line_off:    where in the piece's text to start looking.
  *   sp,ep:       set to the match, as by match_pattern; they have NSP elements.
@@ -1170,40 +1178,56 @@ static lbool is_same_match(constant char **sp1, constant char **ep1, constant ch
  */
 static lbool match_piece(struct piece *piece, size_t line_off, constant char **sp, constant char **ep, int search_type)
 {
-	lbool start_cut = piece->start_cut || line_off > 0;
-	/* Only $ depends on whether the line ends where the piece does. */
-	lbool end_matters = piece->end_cut && strchr(search_info.text, '$') != NULL;
 	constant char *cut_sp[NSP];
 	constant char *cut_ep[NSP];
-	lbool eol_result;
-	lbool cut_result;
+	lbool cut_match;
 
-	if (!end_matters || piece->line_goes_on)
+	if (!match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
+			line_off, sp, ep, NSP, piece->start_cut || line_off > 0, FALSE, NULL, search_type))
 	{
-		return (match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
-			line_off, sp, ep, NSP, start_cut, end_matters, search_type));
+		return (FALSE);
+	}
+	if (!piece->end_cut || (search_type & SRCH_NO_MATCH) || sp[0] == NULL || strchr(search_info.text, '$') == NULL)
+	{
+		return (TRUE);
 	}
 	/*
-	 * See whether it makes a difference here if the line ends.  Only then
-	 * look at what follows the piece: that may mean waiting for more input.
+	 * The match may need $, which mustn't match at the cut.  See what matches
+	 * without that.  Start where the match starts, so that a match that
+	 * doesn't need $ is found at once, however far into the piece it is;
+	 * but \K and ^S depend on the text before that, too.
 	 */
-	eol_result = match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
-		line_off, sp, ep, NSP, start_cut, FALSE, search_type);
-	cut_result = match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
-		line_off, cut_sp, cut_ep, NSP, start_cut, TRUE, search_type);
-	if (eol_result == cut_result && is_same_match(sp, ep, cut_sp, cut_ep))
+	if (strstr(search_info.text, "\\K") == NULL && !(search_type & SRCH_SUBSEARCH_ALL))
 	{
-		return (eol_result);
+		line_off = ptr_diff(sp[0], piece->text);
 	}
-	if (piece_ends_line(piece))
+	cut_match = match_pattern(info_compiled(&search_info), search_info.text, piece->text, piece->len,
+		line_off, cut_sp, cut_ep, NSP, piece->start_cut || line_off > 0, TRUE, &piece->cut_work, search_type);
+	if (cut_match && is_same_match(sp, ep, cut_sp, cut_ep))
 	{
-		piece->end_cut = FALSE;
-		return (eol_result);
+		return (TRUE);
 	}
-	piece->line_goes_on = TRUE;
+	if (piece->cut_work == 0 && ep[0] < piece->text + piece->len)
+	{
+		/* We don't know, but a match that ends before the cut hardly ever needs $. */
+		return (TRUE);
+	}
+	/*
+	 * Now it matters what follows the piece.  Don't look sooner,
+	 * because that may mean waiting for more input.
+	 */
+	if (!piece->line_goes_on)
+	{
+		if (piece_ends_line(piece))
+		{
+			piece->end_cut = FALSE;
+			return (TRUE);
+		}
+		piece->line_goes_on = TRUE;
+	}
 	memcpy(sp, cut_sp, sizeof(cut_sp));
 	memcpy(ep, cut_ep, sizeof(cut_ep));
-	return (cut_result);
+	return (cut_match);
 }
 
 #if HILITE_SEARCH
@@ -1411,7 +1435,7 @@ static lbool matches_filters(POSITION pos, char *cline, size_t line_len, int *ch
 	for (filter = filter_infos; filter != NULL; filter = filter->next)
 	{
 		lbool line_filter = match_pattern(info_compiled(filter), filter->text,
-			cline, line_len, 0, sp, ep, nsp, 0, 0, filter->search_type);
+			cline, line_len, 0, sp, ep, nsp, 0, 0, NULL, filter->search_type);
 		if (line_filter)
 		{
 			struct hilite hl;
@@ -1992,6 +2016,7 @@ static int search_range(POSITION pos, POSITION endpos, int search_type, int matc
 			piece.start_cut = piece_cut;
 			piece.end_cut = end_cut;
 			piece.line_goes_on = FALSE;
+			piece.cut_work = CUT_WORK;
 			if (match_piece(&piece, 0, sp, ep, search_type))
 			{
 				/*

@@ -13,9 +13,6 @@
 
 #include "less.h"
 #include "charset.h"
-#if HAVE_TIME_H
-#include <time.h>
-#endif
 
 extern int caseless;
 extern int is_caseless;
@@ -27,34 +24,54 @@ public lbool match_interrupted = FALSE;
 
 #if HAVE_PCRE2
 /*
+ * What abort_callout needs to know about a match.
+ */
+struct match_work
+{
+	uintmax *left;    /* as match_pattern1's work_left */
+	PCRE2_SIZE pos;   /* where in the text the match was at the last call */
+};
+
+/*
  * pcre2_match calls this before each item of the pattern that it tries
  * (because of PCRE2_AUTO_CALLOUT).  Stop the match if the user has pressed ^C,
- * or if it has used too much time.
- *   data: points to the clock() at which to stop, or is NULL for no limit.
+ * or if it has used up its work.
+ *   data: points to the match's struct match_work.
+ * Returns 0 to go on with the match, or an error that pcre2_match then returns.
  */
 static int abort_callout(pcre2_callout_block *block, void *data)
 {
-	static unsigned int ncalls = 0;
+	struct match_work *work = (struct match_work *) data;
 
-	(void) block;
 	if (ABORT_SIGS())
 	{
 		match_interrupted = TRUE;
 		return (PCRE2_ERROR_CALLOUT);
 	}
-	/* Asking for the time takes longer than trying most items. */
-	if (data != NULL && ++ncalls % 64 == 0 && clock() > *(clock_t *) data)
+	if (work->left != NULL)
 	{
-		return (PCRE2_ERROR_CALLOUT);
+		/* Trying an item takes about as long as reading 4 more chars. */
+		uintmax used = 4;
+		if (block->current_position > work->pos)
+		{
+			used += block->current_position - work->pos;
+		}
+		work->pos = block->current_position;
+		if (used >= *work->left)
+		{
+			*work->left = 0;
+			return (PCRE2_ERROR_CALLOUT);
+		}
+		*work->left -= used;
 	}
 	return (0);
 }
 
 /*
  * Return the context for pcre2_match, which tells it to call abort_callout.
- *   deadline: as for abort_callout.
+ *   work: what to pass to abort_callout.
  */
-static pcre2_match_context * match_context(clock_t *deadline)
+static pcre2_match_context * match_context(struct match_work *work)
 {
 	static pcre2_match_context *mcontext = NULL;
 
@@ -64,7 +81,7 @@ static pcre2_match_context * match_context(clock_t *deadline)
 	}
 	if (mcontext != NULL)
 	{
-		pcre2_set_callout(mcontext, abort_callout, deadline);
+		pcre2_set_callout(mcontext, abort_callout, work);
 	}
 	return (mcontext);
 }
@@ -355,16 +372,23 @@ static int match(constant char *pattern, size_t pattern_len, constant char *buf,
  * Subpatterns are defined by parentheses in the regex language.
  *   notbol: the text doesn't start at the beginning of a line, so ^ shouldn't match there.
  *   noteol: the text doesn't stop at the end of a line, so $ shouldn't match there.
- *           If it takes long to find out whether anything else matches, say that
- *           nothing does: at each char of a long word, \S+$ reads the rest of the
- *           word before it fails, which would take minutes.
- * {{ Only the GNU, POSIX, PCRE and PCRE2 libraries support noteol,
- *    and with GNU and PCRE, it may take minutes. }}
+ *   work_left: how much work the match may take, or NULL if that has no limit.
+ *           Reading a char of the text once is 1 unit; that takes about 1 ns.
+ *           The work done is subtracted.  At 0, the match stops, and counts as
+ *           not found.
+ * {{ Only PCRE2 supports work_left.  noteol would need it: at each char of a
+ *    long word, \S+$ reads the rest of the word before it fails, which can take
+ *    minutes.  So, the other libraries support noteol only in part:
+ *    with GNU and PCRE, only a match that starts at line_off counts then;
+ *    with POSIX, $ still matches at the end of a match longer than 2 KiB;
+ *    the rest ignore noteol. }}
  */
-static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t aline_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, int search_type)
+static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t aline_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, uintmax *work_left, int search_type)
 {
 	int matched;
 	int line_len = (int) aline_len; /*{{type-issue}}*/
+
+	(void) work_left;
 
 #if NO_REGEX
 	search_type |= SRCH_NO_REGEX;
@@ -379,7 +403,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 		pattern->not_bol = notbol;
 		pattern->not_eol = noteol;
 		pattern->regs_allocated = REGS_UNALLOCATED;
-		matched = re_search(pattern, line, line_len, line_off, line_len - line_off, &search_regs) >= 0;
+		matched = re_search(pattern, line, line_len, line_off, (noteol) ? 0 : line_len - line_off, &search_regs) >= 0;
 		if (matched)
 		{
 			*sp++ = line + search_regs.start[0];
@@ -412,11 +436,10 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 			/*
 			 * This match may need $.  Without that, regexec may take time
 			 * quadratic in the length of what matched, and can't be stopped.
-			 * So, if that's long, assume that the match does need $.
+			 * So, if that's long, let $ match.
 			 */
 			if (line_end - RM_PTR(&rm[0], line) > 2048)
 			{
-				matched = 0;
 				break;
 			}
 			flags |= REG_NOTEOL;
@@ -448,7 +471,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		#define OVECTOR_COUNT ((3*NUM_SEARCH_COLORS)+3)
 		int ovector[OVECTOR_COUNT];
-		int flags = ((notbol) ? PCRE_NOTBOL : 0) | ((noteol) ? PCRE_NOTEOL : 0);
+		int flags = ((notbol) ? PCRE_NOTBOL : 0) | ((noteol) ? PCRE_NOTEOL | PCRE_ANCHORED : 0);
 		int i;
 		int ecount;
 		int mcount = pcre_exec(pattern, NULL, line, line_len,
@@ -481,7 +504,7 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 	{
 		int flags = ((notbol) ? PCRE2_NOTBOL : 0) | ((noteol) ? PCRE2_NOTEOL : 0);
 		int mcount;
-		clock_t deadline = (noteol) ? clock() + CLOCKS_PER_SEC / 50 : 0;
+		struct match_work work;
 		pcre2_match_data *md = pcre2_match_data_create_from_pattern(pattern, NULL);
 		/*
 		 * If we're past the start of the line, an earlier match has made sure
@@ -493,8 +516,10 @@ static lbool match_pattern1(PATTERN_TYPE pattern, constant char *tpattern, const
 		{
 			flags |= PCRE2_NO_UTF_CHECK;
 		}
+		work.left = work_left;
+		work.pos = line_off;
 		mcount = pcre2_match(pattern, (PCRE2_SPTR)line, line_len,
-			line_off, flags, md, match_context((noteol) ? &deadline : NULL));
+			line_off, flags, md, match_context(&work));
 		matched = (mcount > 0);
 		if (matched)
 		{
@@ -568,14 +593,17 @@ static lbool subsearch_ok(constant char **sp, constant char **ep, int *subsearch
 	return FALSE;
 }
 
-public lbool match_pattern(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t line_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, int search_type)
+/*
+ * Like match_pattern1, but also handle SRCH_SUBSEARCH and SRCH_NO_MATCH.
+ */
+public lbool match_pattern(PATTERN_TYPE pattern, constant char *tpattern, constant char *line, size_t line_len, size_t line_off, constant char **sp, constant char **ep, int nsp, int notbol, int noteol, uintmax *work_left, int search_type)
 {
 	int subsearch = search_type & SRCH_SUBSEARCH_ALL;
 	lbool matched;
 	for (;;)
 	{
 		size_t mend;
-		matched = match_pattern1(pattern, tpattern, line, line_len, line_off, sp, ep, nsp, notbol, noteol, search_type);
+		matched = match_pattern1(pattern, tpattern, line, line_len, line_off, sp, ep, nsp, notbol, noteol, work_left, search_type);
 		if (!matched || subsearch_ok(sp, ep, &subsearch))
 			break;
 		/* We have a match, but it does not satisfy all SUBSEARCH conditions.
@@ -590,8 +618,8 @@ public lbool match_pattern(PATTERN_TYPE pattern, constant char *tpattern, consta
 		line_off = mend;
 		notbol = 1;
 	}
-	/* An interrupted match says nothing about the line, not even that it doesn't match. */
-	if (ABORT_SIGS())
+	/* A match that was stopped says nothing about the line, not even that it doesn't match. */
+	if (ABORT_SIGS() || (work_left != NULL && *work_left == 0))
 	{
 		return (FALSE);
 	}

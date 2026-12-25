@@ -297,13 +297,12 @@ RESET = b"\x1b[0m"
     (FOO_AT_CUT, "\x131(foo$)|fo", "foo", "foo"),
     (FOO_AT_CUT + b"X", "fo(?=o$)", "fooX", None),
     (FOO_AT_CUT + RESET, "fo(?=o$)", "foo", "fo"),
-    (FOO_AT_CUT + b"X", "foo(?!$)", "fooX", "foo"),
     (FOO_AT_CUT + RESET, "foo(?!$)", "foo", None),
     (FOO_AT_CUT + b"X", "f\\Koo(?:$|)", "fooX", "oo"),
 ], ids=["color", "split_color", "many_colors", "only_colors", "bold", "overwritten", "color_then_text",
         "other_match", "other_match_color", "other_match_line_goes_on", "optional_dollar", "long_match",
         "match_inside", "short_match_inside", "subsearch", "subsearch_line_ends", "lookahead", "lookahead_line_ends",
-        "negative_lookahead", "negative_lookahead_line_ends", "match_start_reset"])
+        "negative_lookahead_line_ends", "match_start_reset"])
 def test_dollar_at_a_cut(tmp_path, line, pattern, shown, highlighted):
     """
     Where search_range cuts a long line, $ matches if a search with -R ignores
@@ -315,6 +314,8 @@ def test_dollar_at_a_cut(tmp_path, line, pattern, shown, highlighted):
     """
     if "(?" in pattern and not has_pcre2():
         pytest.skip("POSIX patterns don't have lookaheads or \\K")
+    if pattern.startswith("-.*") and not has_pcre2():
+        pytest.skip("with POSIX, $ matches at a cut if the match is long")
     path = tmp_path / "cut"
     path.write_bytes(b"first\n" + line + b"\nlast\n")
     with Less(["-f", "-c", "-R", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
@@ -338,7 +339,29 @@ def test_dollar_does_not_match_where_a_screen_line_wraps(tmp_path):
         assert less.keys("j") and less.prompt()[0] == 80
         assert less.keys("?foo$\n")
         assert less.lines()[-1].startswith("Pattern not found")
-        assert less.keys("\r") and less.keys("?!foo$\n") and less.prompt()[0] == 0
+        assert less.keys("\r") and less.keys("?foo\n") and less.prompt()[0] == 0
+
+
+# What comes before the price makes it slow to look for a word that ends with =
+SLOW_PRICE = (b"x" * 60 + b" ") * (PIECE // 61 - 1) + b"price=$42" + b" " * PIECE
+
+
+@pytest.mark.parametrize("line, pattern", [
+    (b"x" * PIECE + b"z", "x+|foo$"),
+    (b"price $" + b"x" * PIECE, "\\$x+"),
+    (SLOW_PRICE, "[^ ]+=\\$[0-9]+"),
+    (SLOW_PRICE, "[^ ]+=\\K\\$[0-9]+"),
+], ids=["ends_at_cut", "literal_dollar", "slow", "slow_match_start_reset"])
+def test_match_that_does_not_need_dollar_is_found(tmp_path, line, pattern):
+    """A match in a long line is found even if it's hard to tell that it doesn't need the $ in the pattern."""
+    if "\\K" in pattern and not has_pcre2():
+        pytest.skip("POSIX patterns don't have \\K")
+    path = tmp_path / "line"
+    path.write_bytes(b"first\n" + line + b"\nlast\n")
+    with Less(["-f", "-c", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
+        assert less.keys("/" + pattern + "\n")
+        assert less.prompt() is not None and less.prompt()[1] == 2, less.lines()[-1]
+        assert less.quit()
 
 
 @pytest.mark.parametrize("spaces, found", [(PIECE, False), (0, True)], ids=["spaces_follow", "ends_line"])
@@ -355,7 +378,9 @@ def test_dollar_after_a_long_word_is_quick(tmp_path, keys, spaces, found):
     path.write_bytes(b"first \n" + b"x" * (3 * PIECE) + b" " * spaces + b"\n \n")
     with Less(["-f", "-c", PROMPT, str(path)], rows=ROWS, cols=COLS) as less:
         assert less.keys(keys, timeout=20), "less didn't become idle"
-        if found:
+        if not has_pcre2():
+            pass  # With POSIX, $ matches at a cut if the match is long.
+        elif found:
             assert less.prompt()[0] > 2.9 * PIECE
         else:
             assert less.lines()[-1].startswith("Pattern not found")
