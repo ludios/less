@@ -146,11 +146,16 @@ static int compile_pattern2(constant char *pattern, int search_type, PATTERN_TYP
 	int errcode;
 	PCRE2_SIZE erroffset;
 	PARG parg;
+	uint32_t options = ((utf_mode) ? PCRE2_UTF | PCRE2_NO_UTF_CHECK : 0) |
+			(is_caseless ? PCRE2_CASELESS : 0);
 	pcre2_code *comp = pcre2_compile((PCRE2_SPTR)pattern, strlen(pattern),
-			PCRE2_AUTO_CALLOUT |
-			((utf_mode) ? PCRE2_UTF | PCRE2_NO_UTF_CHECK : 0) |
-			(is_caseless ? PCRE2_CASELESS : 0),
-			&errcode, &erroffset, NULL);
+			options | PCRE2_AUTO_CALLOUT, &errcode, &erroffset, NULL);
+	if (comp == NULL)
+	{
+		/* Perhaps the pattern is too large only because of the callouts. */
+		comp = pcre2_compile((PCRE2_SPTR)pattern, strlen(pattern),
+			options, &errcode, &erroffset, NULL);
+	}
 	if (comp == NULL)
 	{
 		if (show_error)

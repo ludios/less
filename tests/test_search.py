@@ -489,6 +489,18 @@ def test_highlighting_is_quick(tmp_path, pattern, line):
         assert less.quit()
 
 
+def test_pattern_too_large_for_callouts(tmp_path):
+    """A pattern that is too large for PCRE2 with a callout before each of its items still works."""
+    if not has_pcre2():
+        pytest.skip("only PCRE2 has callouts")
+    path = tmp_path / "line"
+    path.write_bytes(b"first\n" + b"foobar" * 10 + b"\n")
+    with Less(["-f", "-c", PROMPT, str(path)], rows=10, cols=80) as less:
+        assert less.keys("/(foo|bar){1,2000}\n")
+        assert less.prompt() is not None and less.prompt()[1] == 2, less.lines()[-1]
+        assert less.quit()
+
+
 @pytest.mark.parametrize("header", [0, 2], ids=["no-header", "header"])
 def test_n_skips_only_headers_without_line_numbers(tmp_path, header):
     """
