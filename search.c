@@ -1197,12 +1197,17 @@ static lbool match_piece(struct piece *piece, size_t line_off, constant char **s
 /*
  * Make a hilite for each string in a piece of a physical line which
  * matches the current pattern.
- * sp,ep delimit the first match already found.
+ * first_sp,first_ep delimit the first match, already found by match_piece.
  */
-static void hilite_line(struct piece *piece, constant char **sp, constant char **ep)
+static void hilite_line(struct piece *piece, constant char **first_sp, constant char **first_ep)
 {
 	constant char *line = piece->text;
 	size_t line_off = 0;
+	constant char *sp[NSP];
+	constant char *ep[NSP];
+
+	memcpy(sp, first_sp, sizeof(sp));
+	memcpy(ep, first_ep, sizeof(ep));
 
 	/*
 	 * sp[0] and ep[0] delimit the first match in the line.

@@ -346,7 +346,7 @@ def test_search_does_not_wait_for_what_follows_a_match(tmp_path):
     path = tmp_path / "start"
     path.write_bytes(b"line\n" * 30 + b"hit\n" + FOO_AT_CUT + b"X")
     # With -j8, only the first row of the long line fits below the match.
-    with Less(["-j8", PROMPT], rows=10, cols=COLS, stdin_cmd="(cat %s; exec sleep 100)" % path) as less:
+    with Less(["-j8", PROMPT], rows=10, cols=COLS, stdin_cmd="(cat '%s'; exec sleep 100)" % path) as less:
         assert less.keys("/hit|foo$\n")
         assert less.prompt() is not None, "less waits for more input"
         assert less.lines()[7].rstrip() == "hit"
@@ -399,6 +399,28 @@ def test_chopped_match_far_into_a_line_is_highlighted(marker_file):
         assert rows, "%s isn't on the screen" % m
         col = less.lines()[rows[0]].index(m.decode())
         assert all(less.reversed_cells(rows[0])[col:col + len(m)]), "%s isn't highlighted" % m
+        assert less.quit()
+
+
+@pytest.mark.parametrize("options, line", [
+    (["-g"], HIT_AT_CUT.replace(b"---------", b"hit------", 1) + b"X" * PIECE),
+    (["-g", "-S"], b"-" * 5000 + b"hit" + b"-" * 5000),
+], ids=["dollar_at_a_cut", "chopped"])
+def test_g_shows_the_match_found(tmp_path, options, line):
+    """
+    With -g, less shows and highlights the match that the search found, not
+    another place in the line where it then looked for matches to highlight.
+      options: options for less.
+      line:    a long line; its first hit is the match.
+    """
+    path = tmp_path / "line"
+    path.write_bytes(b"first\n" + line + b"\nlast\n")
+    with Less(["-f", "-c", *options, PROMPT, str(path)], rows=10, cols=80) as less:
+        assert less.keys("/hit|foo$\n")
+        rows = [r for r, text in enumerate(less.lines()) if "hit" in text]
+        assert rows, "hit isn't on the screen"
+        col = less.lines()[rows[0]].index("hit")
+        assert less.reversed_cells(rows[0])[col:col + 3] == [True] * 3
         assert less.quit()
 
 
